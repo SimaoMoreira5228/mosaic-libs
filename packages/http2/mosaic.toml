@@ -1,0 +1,14 @@
+[package]
+name = "http2"
+version = "0.1.0"
+sources = ["src"]
+
+[dependencies]
+serde = { path = "../serde" }
+
+[c.native]
+headers = ["mosaic_h2.h"]
+sources = ["src/mosaic_h2.c"]
+include_dirs = ["include"]
+standard = "c11"
+link_flags = ["-lnghttp2"]

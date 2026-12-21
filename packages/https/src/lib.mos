@@ -1,0 +1,357 @@
+module https;
+
+import http2;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+pub enum Protocol : Copy, Eq {
+    Http11,
+    Http2,
+}
+
+pub enum Error : Copy, Eq {
+    InvalidUrl,
+    ConnectFailed,
+    HandshakeFailed,
+    SendFailed,
+    ReceiveFailed,
+    ProtocolFailed,
+    InvalidResponse,
+    OutOfMemory,
+}
+
+pub struct Reply<A: alloc.Allocator + Copy> {
+    pub protocol: Protocol;
+    pub status: u16;
+    pub headers: vec.Vec<http2.Header<A>, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+pub struct Request<A: alloc.Allocator + Copy> {
+    pub protocol: Protocol;
+    pub method: vec.Vec<u8, A>;
+    pub path: vec.Vec<u8, A>;
+    pub headers: vec.Vec<http2.Header<A>, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+pub fn copy_bytes<A: alloc.Allocator + Copy>(
+    source: byte_view,
+    allocator: A,
+) -> Result<vec.Vec<u8, A>, Error> {
+    var result: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    if result.try_push_bytes(source).is_err() {
+        return Err(Error.OutOfMemory);
+    }
+    return Ok(result);
+}
+
+fn trim_space(text: byte_view) -> byte_view {
+    var start: usize = 0;
+    var end = text.len();
+    while start < end && (text[start] == 32 || text[start] == 9) {
+        start += 1;
+    }
+    while end > start && (text[end - 1] == 32 || text[end - 1] == 9) {
+        end -= 1;
+    }
+    return text[start:end];
+}
+
+pub fn parse_header_block<A: alloc.Allocator + Copy>(
+    raw: byte_view,
+    allocator: A,
+) -> Result<vec.Vec<http2.Header<A>, A>, Error> {
+    var headers: vec.Vec<http2.Header<A>, A> = vec.Vec.new_in(allocator);
+    var start: usize = 0;
+    while start < raw.len() {
+        let remaining = raw[start:raw.len()];
+        let ending = match remaining.find("\r\n".as_bytes()) {
+            Some(position) => start + position,
+            None => raw.len(),
+        };
+        let line = raw[start:ending];
+        if ending < raw.len() {
+            start = ending + 2;
+        } else {
+            start = ending;
+        }
+        if line.len() == 0 {
+            continue;
+        }
+        let colon = match line.find(":".as_bytes()) {
+            Some(position) => position,
+            None => continue,
+        };
+        let name = try copy_bytes(line[0:colon], allocator);
+        let value = try copy_bytes(trim_space(line[colon + 1:line.len()]), allocator);
+        if headers.try_push(http2.Header { name: name, value: value }).is_err() {
+            return Err(Error.OutOfMemory);
+        }
+    }
+    return Ok(headers);
+}
+
+pub fn zero_buffer() -> u8[256] {
+    return [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}

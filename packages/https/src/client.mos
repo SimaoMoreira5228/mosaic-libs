@@ -1,0 +1,397 @@
+module https.client;
+
+import http;
+import http2;
+import https;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.net;
+import tls;
+
+pub enum Error : Copy, Eq {
+    InvalidUrl,
+    ConnectFailed,
+    HandshakeFailed,
+    SendFailed,
+    ReceiveFailed,
+    ProtocolFailed,
+    InvalidResponse,
+    OutOfMemory,
+}
+
+struct Url : Copy {
+    host: byte_view;
+    port: u16;
+    path: byte_view;
+}
+
+fn parse_url(url: string_view) -> Result<Url, Error> {
+    let bytes = url.as_bytes();
+    if !bytes.starts_with("https://".as_bytes()) {
+        return Err(Error.InvalidUrl);
+    }
+    let rest = bytes[8:bytes.len()];
+    var authority = rest;
+    var path = "/".as_bytes();
+    match rest.find("/".as_bytes()) {
+        Some(position) => {
+            authority = rest[0:position];
+            path = rest[position:rest.len()];
+        }
+        None => {}
+    }
+    if authority.len() == 0 {
+        return Err(Error.InvalidUrl);
+    }
+    var host = authority;
+    var port: u16 = 443;
+    match authority.find(":".as_bytes()) {
+        Some(position) => {
+            if position == 0 || position + 1 >= authority.len() {
+                return Err(Error.InvalidUrl);
+            }
+            host = authority[0:position];
+            var value: usize = 0;
+            var index = position + 1;
+            while index < authority.len() {
+                let byte = authority[index];
+                if byte < 48 || byte > 57 {
+                    return Err(Error.InvalidUrl);
+                }
+                value = value * 10 + (byte - 48) as usize;
+                if value > 65535 {
+                    return Err(Error.InvalidUrl);
+                }
+                index += 1;
+            }
+            port = value as u16;
+        }
+        None => {}
+    }
+    return Ok(Url { host: host, port: port, path: path });
+}
+
+fn as_text(bytes: byte_view) -> string_view {
+    if bytes.len() == 0 {
+        return "";
+    }
+    return unsafe { string_view.from_parts(&bytes[0] as raw<u8>, bytes.len()) };
+}
+
+fn exchange_h2<A: alloc.Allocator + Copy>(
+    allocator: A,
+    connection: &mut tls.Connection,
+    method: string_view,
+    authority: string_view,
+    path: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<https.Reply<A>, Error> {
+    var client = match http2.Client.new() {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ProtocolFailed),
+    };
+    match client.submit(method, "https", authority, path, content_type, body) {
+        Ok(_) => {}
+        Err(_) => {
+            client.close();
+            return Err(Error.ProtocolFailed);
+        }
+    }
+    var scratch = https.zero_buffer();
+    while true {
+        while true {
+            let send_result = {
+                let sink = &mut scratch;
+                client.send_pending(sink[:])
+            };
+            let count = match send_result {
+                Ok(value) => value,
+                Err(_) => {
+                    client.close();
+                    return Err(Error.ProtocolFailed);
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, count) };
+            match connection.write(chunk) {
+                Ok(_) => {}
+                Err(_) => {
+                    client.close();
+                    return Err(Error.SendFailed);
+                }
+            }
+        }
+        if client.has_message() {
+            let response = match client.take_response(allocator) {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    client.close();
+                    return Err(Error.ProtocolFailed);
+                }
+                Err(_) => {
+                    client.close();
+                    return Err(Error.OutOfMemory);
+                }
+            };
+            client.close();
+            let http2.Response {
+                stream_id: ignored_stream,
+                status: status,
+                headers: headers,
+                body: response_body,
+            } = response;
+            return Ok(
+                https.Reply {
+                    protocol: https.Protocol.Http2,
+                    status: status,
+                    headers: headers,
+                    body: response_body,
+                },
+            );
+        }
+        let read_result = {
+            let sink = &mut scratch;
+            connection.read(sink[:])
+        };
+        let read = match read_result {
+            Ok(value) => value,
+            Err(_) => {
+                client.close();
+                return Err(Error.ReceiveFailed);
+            }
+        };
+        if read == 0 {
+            client.close();
+            return Err(Error.ReceiveFailed);
+        }
+        let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, read) };
+        match client.receive(chunk) {
+            Ok(_) => {}
+            Err(_) => {
+                client.close();
+                return Err(Error.ProtocolFailed);
+            }
+        }
+    }
+    client.close();
+    return Err(Error.ProtocolFailed);
+}
+
+fn exchange_h11<A: alloc.Allocator + Copy>(
+    allocator: A,
+    connection: &mut tls.Connection,
+    method: string_view,
+    authority: string_view,
+    path: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<https.Reply<A>, Error> {
+    let encoded = match http.encode_request(
+        allocator,
+        method,
+        path,
+        authority,
+        content_type,
+        body,
+    ) {
+        Ok(value) => value,
+        Err(_) => return Err(Error.OutOfMemory),
+    };
+    let encoded_view = unsafe {
+        byte_view.from_parts(encoded.as_pointer(), encoded.len())
+    };
+    match connection.write(encoded_view) {
+        Ok(_) => {}
+        Err(_) => return Err(Error.SendFailed),
+    }
+    var received: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var scratch = https.zero_buffer();
+    while true {
+        if received.len() > 0 {
+            let snapshot = unsafe {
+                byte_view.from_parts(received.as_pointer(), received.len())
+            };
+            match http.parse_response(snapshot) {
+                Ok(parsed) => {
+                    let response = parsed.response;
+                    let headers = match https.parse_header_block(response.headers, allocator) {
+                        Ok(value) => value,
+                        Err(_) => return Err(Error.OutOfMemory),
+                    };
+                    let response_body = match https.copy_bytes(response.body, allocator) {
+                        Ok(value) => value,
+                        Err(_) => return Err(Error.OutOfMemory),
+                    };
+                    return Ok(
+                        https.Reply {
+                            protocol: https.Protocol.Http11,
+                            status: response.status,
+                            headers: headers,
+                            body: response_body,
+                        },
+                    );
+                }
+                Err(http.Error.Incomplete) => {}
+                Err(_) => return Err(Error.InvalidResponse),
+            }
+        }
+        let read_result = {
+            let sink = &mut scratch;
+            connection.read(sink[:])
+        };
+        let read = match read_result {
+            Ok(value) => value,
+            Err(_) => return Err(Error.ReceiveFailed),
+        };
+        if read == 0 {
+            return Err(Error.ReceiveFailed);
+        }
+        let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, read) };
+        if received.try_push_bytes(chunk).is_err() {
+            return Err(Error.OutOfMemory);
+        }
+    }
+    return Err(Error.ReceiveFailed);
+}
+
+fn request_impl<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+    ca_file: c_string_view,
+    use_ca_file: bool,
+) -> Result<https.Reply<A>, Error> {
+    let target = match parse_url(url) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    if target.host.len() >= 256 {
+        return Err(Error.InvalidUrl);
+    }
+    var host_bytes = https.zero_buffer();
+    var index: usize = 0;
+    while index < target.host.len() {
+        host_bytes[index] = target.host[index];
+        index += 1;
+    }
+    host_bytes[index] = 0;
+    let host_c = unsafe {
+        c_string_view.from_raw(&raw mut host_bytes[0] as raw<c_char>)
+    };
+    var stream = match net.TcpStream.connect(target.host, target.port) {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ConnectFailed),
+    };
+    let connected = if use_ca_file {
+        tls.Connection.connect_with_ca_alpn(
+            stream.descriptor(),
+            host_c,
+            ca_file,
+            "h2",
+            "http/1.1",
+        )
+    } else {
+        tls.Connection.connect_alpn(
+            stream.descriptor(),
+            host_c,
+            "h2",
+            "http/1.1",
+        )
+    };
+    var connection = match connected {
+        Ok(value) => value,
+        Err(_) => {
+            stream.close();
+            return Err(Error.HandshakeFailed);
+        }
+    };
+    let authority = as_text(target.host);
+    let path = as_text(target.path);
+    let result = if connection.selected_alpn_is("h2") {
+        exchange_h2(
+            allocator,
+            &mut connection,
+            method,
+            authority,
+            path,
+            content_type,
+            body,
+        )
+    } else {
+        exchange_h11(
+            allocator,
+            &mut connection,
+            method,
+            authority,
+            path,
+            content_type,
+            body,
+        )
+    };
+    connection.close();
+    stream.close();
+    return result;
+}
+
+pub fn request_with_ca<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+    ca_file: c_string_view,
+) -> Result<https.Reply<A>, Error> {
+    return request_impl(allocator, method, url, content_type, body, ca_file, true);
+}
+
+pub fn request<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<https.Reply<A>, Error> {
+    return request_impl(allocator, method, url, content_type, body, c"", false);
+}
+
+pub fn get_with_ca<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+    ca_file: c_string_view,
+) -> Result<https.Reply<A>, Error> {
+    return request_with_ca(allocator, "GET", url, "", "".as_bytes(), ca_file);
+}
+
+pub fn get<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+) -> Result<https.Reply<A>, Error> {
+    return request(allocator, "GET", url, "", "".as_bytes());
+}
+
+pub fn post_with_ca<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+    ca_file: c_string_view,
+) -> Result<https.Reply<A>, Error> {
+    return request_with_ca(allocator, "POST", url, content_type, body, ca_file);
+}
+
+pub fn post<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<https.Reply<A>, Error> {
+    return request(allocator, "POST", url, content_type, body);
+}

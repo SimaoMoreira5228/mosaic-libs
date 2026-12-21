@@ -1,0 +1,398 @@
+module http2.server;
+
+import http2;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.net;
+
+pub enum Error : Copy, Eq {
+    SendFailed,
+    ReceiveFailed,
+    ProtocolFailed,
+    OutOfMemory,
+}
+
+fn drain(server: &mut http2.Server, stream: &mut net.TcpStream, scratch: slice_mut<u8>) -> Result<
+    void,
+    Error,
+> {
+    while true {
+        let result = server.send_pending(scratch);
+        let count = match result {
+            Ok(value) => value,
+            Err(_) => return Err(Error.ProtocolFailed),
+        };
+        if count == 0 {
+            return Ok();
+        }
+        let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, count) };
+        match stream.write_all(chunk) {
+            Ok(_) => {}
+            Err(_) => return Err(Error.SendFailed),
+        }
+    }
+    return Ok();
+}
+
+pub fn serve_one<A: alloc.Allocator + Copy>(
+    allocator: A,
+    stream: &mut net.TcpStream,
+    status: u16,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<http2.Request<A>, Error> {
+    var server = match http2.Server.new() {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ProtocolFailed),
+    };
+    var scratch: u8[256] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    while true {
+        let drained = {
+            let sink = &mut scratch;
+            drain(&mut server, stream, sink[:])
+        };
+        match drained {
+            Ok(_) => {}
+            Err(error) => {
+                server.close();
+                return Err(error);
+            }
+        }
+        if server.has_message() {
+            let taken = server.take_request(allocator);
+            let request = match taken {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    server.close();
+                    return Err(Error.ProtocolFailed);
+                }
+                Err(_) => {
+                    server.close();
+                    return Err(Error.OutOfMemory);
+                }
+            };
+            match server.submit_response(request.stream_id, status, content_type, body) {
+                Ok(_) => {}
+                Err(_) => {
+                    server.close();
+                    return Err(Error.ProtocolFailed);
+                }
+            }
+            let finished = {
+                let sink = &mut scratch;
+                drain(&mut server, stream, sink[:])
+            };
+            match finished {
+                Ok(_) => {}
+                Err(error) => {
+                    server.close();
+                    return Err(error);
+                }
+            }
+            match stream.shutdown_write() {
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            while true {
+                let drain_result = {
+                    let sink = &mut scratch;
+                    stream.read(sink[:])
+                };
+                match drain_result {
+                    Ok(count) => {
+                        if count == 0 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            server.close();
+            return Ok(request);
+        }
+        let read_result = {
+            let sink = &mut scratch;
+            stream.read(sink[:])
+        };
+        let read = match read_result {
+            Ok(value) => value,
+            Err(_) => {
+                server.close();
+                return Err(Error.ReceiveFailed);
+            }
+        };
+        if read == 0 {
+            server.close();
+            return Err(Error.ReceiveFailed);
+        }
+        let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, read) };
+        match server.receive(chunk) {
+            Ok(_) => {}
+            Err(_) => {
+                server.close();
+                return Err(Error.ProtocolFailed);
+            }
+        }
+    }
+    server.close();
+    return Err(Error.ProtocolFailed);
+}

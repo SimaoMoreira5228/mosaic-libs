@@ -1,0 +1,346 @@
+module http2;
+
+import c "mosaic_h2.h" as native;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    SessionFailed,
+    SubmitFailed,
+    ProtocolFailed,
+    InvalidMessage,
+    OutOfMemory,
+}
+
+pub struct Header<A: alloc.Allocator + Copy> {
+    pub name: vec.Vec<u8, A>;
+    pub value: vec.Vec<u8, A>;
+}
+
+pub struct Request<A: alloc.Allocator + Copy> {
+    pub stream_id: i64;
+    pub method: vec.Vec<u8, A>;
+    pub path: vec.Vec<u8, A>;
+    pub headers: vec.Vec<Header<A>, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+pub struct Response<A: alloc.Allocator + Copy> {
+    pub stream_id: i64;
+    pub status: u16;
+    pub headers: vec.Vec<Header<A>, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+fn byte_pointer(bytes: byte_view) -> raw<u8> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &bytes[0] as raw<u8>;
+}
+
+fn char_pointer(bytes: byte_view) -> raw<c_char> {
+    return byte_pointer(bytes) as raw<c_char>;
+}
+
+fn raw_view(pointer: raw<c_char>, length: usize) -> byte_view {
+    if length == 0 || pointer == null {
+        return "".as_bytes();
+    }
+    return unsafe { byte_view.from_parts(pointer as raw<u8>, length) };
+}
+
+fn copy_view<A: alloc.Allocator + Copy>(
+    source: byte_view,
+    allocator: A,
+) -> Result<vec.Vec<u8, A>, Error> {
+    var result: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    if result.try_push_bytes(source).is_err() {
+        return Err(Error.OutOfMemory);
+    }
+    return Ok(result);
+}
+
+fn copy_headers<A: alloc.Allocator + Copy>(
+    message: native.mosaic_h2_message,
+    allocator: A,
+) -> Result<vec.Vec<Header<A>, A>, Error> {
+    let count = unsafe { native.mosaic_h2_message_header_count(message) } as usize;
+    var headers: vec.Vec<Header<A>, A> = vec.Vec.new_in(allocator);
+    var index: usize = 0;
+    while index < count {
+        var name_length: native.size_t = 0;
+        let name_pointer = unsafe {
+            native.mosaic_h2_message_header_name(
+                message,
+                index as native.size_t,
+                &raw mut name_length,
+            )
+        };
+        var value_length: native.size_t = 0;
+        let value_pointer = unsafe {
+            native.mosaic_h2_message_header_value(
+                message,
+                index as native.size_t,
+                &raw mut value_length,
+            )
+        };
+        let name = try copy_view(raw_view(name_pointer, name_length as usize), allocator);
+        let value = try copy_view(raw_view(value_pointer, value_length as usize), allocator);
+        if headers.try_push(Header { name: name, value: value }).is_err() {
+            return Err(Error.OutOfMemory);
+        }
+        index += 1;
+    }
+    return Ok(headers);
+}
+
+fn send_pending_bytes(
+    session: native.mosaic_h2_session,
+    output: slice_mut<u8>,
+) -> Result<usize, Error> {
+    if output.len() == 0 {
+        return Ok(0);
+    }
+    let count = unsafe {
+        native.mosaic_h2_send_pending(
+            session,
+            &raw mut output[0] as raw<u8>,
+            output.len() as native.size_t,
+        )
+    };
+    if count < 0 {
+        return Err(Error.ProtocolFailed);
+    }
+    return Ok(count as usize);
+}
+
+fn receive_bytes(
+    session: native.mosaic_h2_session,
+    data: byte_view,
+) -> Result<void, Error> {
+    if data.len() == 0 {
+        return Ok();
+    }
+    let status = unsafe {
+        native.mosaic_h2_receive(session, byte_pointer(data), data.len() as native.size_t)
+    };
+    if status != 0 {
+        return Err(Error.ProtocolFailed);
+    }
+    return Ok();
+}
+
+@linear
+pub struct Client {
+    handle: native.mosaic_h2_session;
+}
+
+extend Client {
+    pub static fn new() -> Result<Client, Error> {
+        let handle = unsafe { native.mosaic_h2_client_new() };
+        if handle == 0 {
+            return Err(Error.SessionFailed);
+        }
+        return Ok(Client { handle: handle });
+    }
+
+    pub fn submit(
+        &mut self,
+        method: string_view,
+        scheme: string_view,
+        authority: string_view,
+        path: string_view,
+        content_type: string_view,
+        body: byte_view,
+    ) -> Result<i64, Error> {
+        var stream_id: c_longlong = 0;
+        let status = unsafe {
+            native.mosaic_h2_submit_request(
+                self.handle,
+                char_pointer(method.as_bytes()),
+                method.len() as native.size_t,
+                char_pointer(scheme.as_bytes()),
+                scheme.len() as native.size_t,
+                char_pointer(authority.as_bytes()),
+                authority.len() as native.size_t,
+                char_pointer(path.as_bytes()),
+                path.len() as native.size_t,
+                char_pointer(content_type.as_bytes()),
+                content_type.len() as native.size_t,
+                byte_pointer(body),
+                body.len() as native.size_t,
+                &raw mut stream_id,
+            )
+        };
+        if status != 0 {
+            return Err(Error.SubmitFailed);
+        }
+        return Ok(stream_id as i64);
+    }
+
+    pub fn send_pending(&mut self, output: slice_mut<u8>) -> Result<usize, Error> {
+        return send_pending_bytes(self.handle, output);
+    }
+
+    pub fn receive(&mut self, data: byte_view) -> Result<void, Error> {
+        return receive_bytes(self.handle, data);
+    }
+
+    pub fn has_message(&self) -> bool {
+        return unsafe { native.mosaic_h2_has_message(self.handle) } != 0;
+    }
+
+    pub fn take_response<A: alloc.Allocator + Copy>(
+        &mut self,
+        allocator: A,
+    ) -> Result<Option<Response<A>>, Error> {
+        if !self.has_message() {
+            return Ok(None);
+        }
+        let message = unsafe { native.mosaic_h2_take_message(self.handle) };
+        if message == 0 {
+            return Ok(None);
+        }
+        if unsafe { native.mosaic_h2_message_is_request(message) } != 0 {
+            unsafe { native.mosaic_h2_message_free(message); }
+            return Err(Error.InvalidMessage);
+        }
+        var body_length: native.size_t = 0;
+        let body_pointer = unsafe {
+            native.mosaic_h2_message_body(message, &raw mut body_length)
+        };
+        let headers = copy_headers(message, allocator);
+        let body = copy_view(
+            raw_view(body_pointer as raw<c_char>, body_length as usize),
+            allocator,
+        );
+        let stream_id = unsafe { native.mosaic_h2_message_stream(message) } as i64;
+        let status = unsafe { native.mosaic_h2_message_status(message) } as u16;
+        unsafe { native.mosaic_h2_message_free(message); }
+        return Ok(
+            Some(
+                Response {
+                    stream_id: stream_id,
+                    status: status,
+                    headers: try headers,
+                    body: try body,
+                },
+            ),
+        );
+    }
+
+    pub fn close(self) {
+        let Client { handle } = self;
+        unsafe { native.mosaic_h2_free(handle); }
+    }
+}
+
+@linear
+pub struct Server {
+    handle: native.mosaic_h2_session;
+}
+
+extend Server {
+    pub static fn new() -> Result<Server, Error> {
+        let handle = unsafe { native.mosaic_h2_server_new() };
+        if handle == 0 {
+            return Err(Error.SessionFailed);
+        }
+        return Ok(Server { handle: handle });
+    }
+
+    pub fn submit_response(
+        &mut self,
+        stream_id: i64,
+        status: u16,
+        content_type: string_view,
+        body: byte_view,
+    ) -> Result<void, Error> {
+        let code = unsafe {
+            native.mosaic_h2_submit_response(
+                self.handle,
+                stream_id as c_longlong,
+                status as c_int,
+                char_pointer(content_type.as_bytes()),
+                content_type.len() as native.size_t,
+                byte_pointer(body),
+                body.len() as native.size_t,
+            )
+        };
+        if code != 0 {
+            return Err(Error.SubmitFailed);
+        }
+        return Ok();
+    }
+
+    pub fn send_pending(&mut self, output: slice_mut<u8>) -> Result<usize, Error> {
+        return send_pending_bytes(self.handle, output);
+    }
+
+    pub fn receive(&mut self, data: byte_view) -> Result<void, Error> {
+        return receive_bytes(self.handle, data);
+    }
+
+    pub fn has_message(&self) -> bool {
+        return unsafe { native.mosaic_h2_has_message(self.handle) } != 0;
+    }
+
+    pub fn take_request<A: alloc.Allocator + Copy>(
+        &mut self,
+        allocator: A,
+    ) -> Result<Option<Request<A>>, Error> {
+        if !self.has_message() {
+            return Ok(None);
+        }
+        let message = unsafe { native.mosaic_h2_take_message(self.handle) };
+        if message == 0 {
+            return Ok(None);
+        }
+        if unsafe { native.mosaic_h2_message_is_request(message) } == 0 {
+            unsafe { native.mosaic_h2_message_free(message); }
+            return Err(Error.InvalidMessage);
+        }
+        var method_length: native.size_t = 0;
+        let method_pointer = unsafe {
+            native.mosaic_h2_message_method(message, &raw mut method_length)
+        };
+        var path_length: native.size_t = 0;
+        let path_pointer = unsafe {
+            native.mosaic_h2_message_path(message, &raw mut path_length)
+        };
+        var body_length: native.size_t = 0;
+        let body_pointer = unsafe {
+            native.mosaic_h2_message_body(message, &raw mut body_length)
+        };
+        let method = copy_view(raw_view(method_pointer, method_length as usize), allocator);
+        let path = copy_view(raw_view(path_pointer, path_length as usize), allocator);
+        let headers = copy_headers(message, allocator);
+        let body = copy_view(
+            raw_view(body_pointer as raw<c_char>, body_length as usize),
+            allocator,
+        );
+        let stream_id = unsafe { native.mosaic_h2_message_stream(message) } as i64;
+        unsafe { native.mosaic_h2_message_free(message); }
+        return Ok(
+            Some(
+                Request {
+                    stream_id: stream_id,
+                    method: try method,
+                    path: try path,
+                    headers: try headers,
+                    body: try body,
+                },
+            ),
+        );
+    }
+
+    pub fn close(self) {
+        let Server { handle } = self;
+        unsafe { native.mosaic_h2_free(handle); }
+    }
+}

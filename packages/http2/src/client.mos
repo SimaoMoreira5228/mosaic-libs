@@ -1,0 +1,472 @@
+module http2.client;
+
+import http2;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.net;
+
+pub enum Error : Copy, Eq {
+    InvalidUrl,
+    ConnectFailed,
+    SendFailed,
+    ReceiveFailed,
+    ProtocolFailed,
+    OutOfMemory,
+}
+
+struct Url : Copy {
+    host: byte_view;
+    port: u16;
+    path: byte_view;
+}
+
+fn parse_url(url: string_view) -> Result<Url, Error> {
+    let bytes = url.as_bytes();
+    if !bytes.starts_with("http://".as_bytes()) {
+        return Err(Error.InvalidUrl);
+    }
+    let rest = bytes[7:bytes.len()];
+    var authority = rest;
+    var path = "/".as_bytes();
+    match rest.find("/".as_bytes()) {
+        Some(position) => {
+            authority = rest[0:position];
+            path = rest[position:rest.len()];
+        }
+        None => {}
+    }
+    if authority.len() == 0 {
+        return Err(Error.InvalidUrl);
+    }
+    var host = authority;
+    var port: u16 = 80;
+    match authority.find(":".as_bytes()) {
+        Some(position) => {
+            if position == 0 || position + 1 >= authority.len() {
+                return Err(Error.InvalidUrl);
+            }
+            host = authority[0:position];
+            var value: usize = 0;
+            var index = position + 1;
+            while index < authority.len() {
+                let byte = authority[index];
+                if byte < 48 || byte > 57 {
+                    return Err(Error.InvalidUrl);
+                }
+                value = value * 10 + (byte - 48) as usize;
+                if value > 65535 {
+                    return Err(Error.InvalidUrl);
+                }
+                index += 1;
+            }
+            port = value as u16;
+        }
+        None => {}
+    }
+    return Ok(Url { host: host, port: port, path: path });
+}
+
+fn as_text(bytes: byte_view) -> string_view {
+    if bytes.len() == 0 {
+        return "";
+    }
+    return unsafe { string_view.from_parts(&bytes[0] as raw<u8>, bytes.len()) };
+}
+
+pub fn exchange<A: alloc.Allocator + Copy>(
+    allocator: A,
+    stream: &mut net.TcpStream,
+    method: string_view,
+    scheme: string_view,
+    authority: string_view,
+    path: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<http2.Response<A>, Error> {
+    var client = match http2.Client.new() {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ProtocolFailed),
+    };
+    match client.submit(method, scheme, authority, path, content_type, body) {
+        Ok(_) => {}
+        Err(_) => {
+            client.close();
+            return Err(Error.ProtocolFailed);
+        }
+    }
+    var scratch: u8[256] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    while true {
+        while true {
+            let send_result = {
+                let sink = &mut scratch;
+                client.send_pending(sink[:])
+            };
+            let count = match send_result {
+                Ok(value) => value,
+                Err(_) => {
+                    client.close();
+                    return Err(Error.ProtocolFailed);
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, count) };
+            match stream.write_all(chunk) {
+                Ok(_) => {}
+                Err(_) => {
+                    client.close();
+                    return Err(Error.SendFailed);
+                }
+            }
+        }
+        if client.has_message() {
+            let response = match client.take_response(allocator) {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    client.close();
+                    return Err(Error.ProtocolFailed);
+                }
+                Err(_) => {
+                    client.close();
+                    return Err(Error.OutOfMemory);
+                }
+            };
+            client.close();
+            return Ok(response);
+        }
+        let read_result = {
+            let sink = &mut scratch;
+            stream.read(sink[:])
+        };
+        let read = match read_result {
+            Ok(value) => value,
+            Err(_) => {
+                client.close();
+                return Err(Error.ReceiveFailed);
+            }
+        };
+        if read == 0 {
+            client.close();
+            return Err(Error.ReceiveFailed);
+        }
+        let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, read) };
+        match client.receive(chunk) {
+            Ok(_) => {}
+            Err(_) => {
+                client.close();
+                return Err(Error.ProtocolFailed);
+            }
+        }
+    }
+    client.close();
+    return Err(Error.ProtocolFailed);
+}
+
+pub fn request<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<http2.Response<A>, Error> {
+    let target = match parse_url(url) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    var stream = match net.TcpStream.connect(target.host, target.port) {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ConnectFailed),
+    };
+    let response = exchange(
+        allocator,
+        &mut stream,
+        method,
+        "http",
+        as_text(target.host),
+        as_text(target.path),
+        content_type,
+        body,
+    );
+    let result = match response {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error),
+    };
+    stream.close();
+    return result;
+}
+
+pub fn get<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+) -> Result<http2.Response<A>, Error> {
+    return request(allocator, "GET", url, "", "".as_bytes());
+}
+
+pub fn post<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<http2.Response<A>, Error> {
+    return request(allocator, "POST", url, content_type, body);
+}

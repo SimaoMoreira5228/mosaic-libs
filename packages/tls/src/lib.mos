@@ -47,9 +47,30 @@ fn release(
     }
 }
 
+fn configure_alpn(
+    session: native.gnutls_session_t,
+    first: string_view,
+    second: string_view,
+) -> bool {
+    var protocols: native.gnutls_datum_t[2] = [
+        native.gnutls_datum_t {
+            data: bytes_pointer(first.as_bytes()),
+            size: first.len() as c_uint,
+        },
+        native.gnutls_datum_t {
+            data: bytes_pointer(second.as_bytes()),
+            size: second.len() as c_uint,
+        },
+    ];
+    return unsafe {
+        native.gnutls_alpn_set_protocols(session, &raw mut protocols[0], 2, 0)
+    }
+        >= 0;
+}
+
 extend Connection {
     pub static fn connect(fd: c_int, hostname: c_string_view) -> Result<Connection, Error> {
-        return Connection.connect_with_trust(fd, hostname, null, false);
+        return Connection.connect_with_trust(fd, hostname, null, false, "", "");
     }
 
     pub static fn connect_with_ca(
@@ -57,7 +78,40 @@ extend Connection {
         hostname: c_string_view,
         ca_file: c_string_view,
     ) -> Result<Connection, Error> {
-        return Connection.connect_with_trust(fd, hostname, ca_file.as_raw(), true);
+        return Connection.connect_with_trust(fd, hostname, ca_file.as_raw(), true, "", "");
+    }
+
+    pub static fn connect_alpn(
+        fd: c_int,
+        hostname: c_string_view,
+        first_protocol: string_view,
+        second_protocol: string_view,
+    ) -> Result<Connection, Error> {
+        return Connection.connect_with_trust(
+            fd,
+            hostname,
+            null,
+            false,
+            first_protocol,
+            second_protocol,
+        );
+    }
+
+    pub static fn connect_with_ca_alpn(
+        fd: c_int,
+        hostname: c_string_view,
+        ca_file: c_string_view,
+        first_protocol: string_view,
+        second_protocol: string_view,
+    ) -> Result<Connection, Error> {
+        return Connection.connect_with_trust(
+            fd,
+            hostname,
+            ca_file.as_raw(),
+            true,
+            first_protocol,
+            second_protocol,
+        );
     }
 
     fn connect_with_trust(
@@ -65,6 +119,8 @@ extend Connection {
         hostname: c_string_view,
         ca_file: raw<c_char>,
         use_ca_file: bool,
+        first_protocol: string_view,
+        second_protocol: string_view,
     ) -> Result<Connection, Error> {
         var credentials: native.gnutls_certificate_credentials_t = null;
         if unsafe { native.gnutls_certificate_allocate_credentials(&raw mut credentials) } < 0 {
@@ -127,6 +183,10 @@ extend Connection {
             release(credentials, session);
             return Err(Error.ContextFailed);
         }
+        if first_protocol.len() > 0 && !configure_alpn(session, first_protocol, second_protocol) {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
         unsafe {
             native.gnutls_transport_set_int2(session, fd, fd);
             native.gnutls_session_set_verify_cert(session, hostname.as_raw(), 0);
@@ -142,6 +202,32 @@ extend Connection {
         fd: c_int,
         certificate_path: c_string_view,
         key_path: c_string_view,
+    ) -> Result<Connection, Error> {
+        return Connection.accept_with_alpn(fd, certificate_path, key_path, "", "");
+    }
+
+    pub static fn accept_alpn(
+        fd: c_int,
+        certificate_path: c_string_view,
+        key_path: c_string_view,
+        first_protocol: string_view,
+        second_protocol: string_view,
+    ) -> Result<Connection, Error> {
+        return Connection.accept_with_alpn(
+            fd,
+            certificate_path,
+            key_path,
+            first_protocol,
+            second_protocol,
+        );
+    }
+
+    fn accept_with_alpn(
+        fd: c_int,
+        certificate_path: c_string_view,
+        key_path: c_string_view,
+        first_protocol: string_view,
+        second_protocol: string_view,
     ) -> Result<Connection, Error> {
         var credentials: native.gnutls_certificate_credentials_t = null;
         if unsafe { native.gnutls_certificate_allocate_credentials(&raw mut credentials) } < 0 {
@@ -183,6 +269,10 @@ extend Connection {
         }
             < 0
         {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        if first_protocol.len() > 0 && !configure_alpn(session, first_protocol, second_protocol) {
             release(credentials, session);
             return Err(Error.ContextFailed);
         }
@@ -237,6 +327,30 @@ extend Connection {
             offset += count as usize;
         }
         return Ok(offset);
+    }
+
+    pub fn selected_alpn_is(&self, protocol: string_view) -> bool {
+        var selected = native.gnutls_datum_t { data: null, size: 0 };
+        let status = unsafe {
+            native.gnutls_alpn_get_selected_protocol(self.session, &raw mut selected)
+        };
+        if status != 0 || selected.data == null {
+            return false;
+        }
+        if selected.size as usize != protocol.len() {
+            return false;
+        }
+        let selected_bytes = unsafe {
+            byte_view.from_parts(selected.data, selected.size as usize)
+        };
+        var index: usize = 0;
+        while index < protocol.len() {
+            if selected_bytes[index] != protocol.as_bytes()[index] {
+                return false;
+            }
+            index += 1;
+        }
+        return true;
     }
 
     pub fn close(self) {

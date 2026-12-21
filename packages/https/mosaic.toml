@@ -1,0 +1,9 @@
+[package]
+name = "https"
+version = "0.1.0"
+sources = ["src"]
+
+[dependencies]
+http = { path = "../http" }
+http2 = { path = "../http2" }
+tls = { path = "../tls" }

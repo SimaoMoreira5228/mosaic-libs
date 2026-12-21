@@ -1,0 +1,455 @@
+module tests.http2_test;
+
+import http2;
+import std.alloc.bump;
+import std.alloc.tracking;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+import std.testing;
+
+fn expect_bytes(actual: byte_view, expected: string_view) {
+    let other = expected.as_bytes();
+    testing.expect_eq(actual.len(), other.len());
+    var index: usize = 0;
+    while index < actual.len() {
+        testing.expect_eq(actual[index], other[index]);
+        index += 1;
+    }
+}
+
+fn vec_view<A: alloc.Allocator + Copy>(items: &vec.Vec<u8, A>) -> byte_view {
+    if items.len() == 0 {
+        return "".as_bytes();
+    }
+    return unsafe { byte_view.from_parts(items.as_pointer(), items.len()) };
+}
+
+test "http2 client and server exchange in memory" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 4096));
+    let allocator = tracking.share(&tracker);
+    var client = match http2.Client.new() {
+        Ok(value) => value,
+        Err(_) => {
+            testing.expect(false);
+            unreachable();
+        }
+    };
+    var server = match http2.Server.new() {
+        Ok(value) => value,
+        Err(_) => {
+            client.close();
+            testing.expect(false);
+            unreachable();
+        }
+    };
+    let stream_id = match client.submit(
+        "POST",
+        "http",
+        "example.test",
+        "/echo",
+        "text/plain",
+        "body".as_bytes(),
+    ) {
+        Ok(value) => value,
+        Err(_) => {
+            client.close();
+            server.close();
+            testing.expect(false);
+            unreachable();
+        }
+    };
+    testing.expect(stream_id > 0);
+
+    var scratch: u8[256] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var completed = false;
+    var turns: usize = 0;
+    while turns < 32 && !completed {
+        while true {
+            let result = {
+                let sink = &mut scratch;
+                client.send_pending(sink[:])
+            };
+            let count = match result {
+                Ok(value) => value,
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, count) };
+            match server.receive(chunk) {
+                Ok(_) => {}
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            }
+        }
+        if server.has_message() {
+            let request_stream = {
+                let taken = server.take_request(allocator);
+                let request = match taken {
+                    Ok(Some(value)) => value,
+                    Ok(None) => {
+                        client.close();
+                        server.close();
+                        testing.expect(false);
+                        unreachable();
+                    }
+                    Err(_) => {
+                        client.close();
+                        server.close();
+                        testing.expect(false);
+                        unreachable();
+                    }
+                };
+                testing.expect_eq(request.stream_id, stream_id);
+                testing.expect_eq(request.path.len(), 5);
+                expect_bytes(vec_view(&request.path), "/echo");
+                expect_bytes(vec_view(&request.body), "body");
+                request.stream_id
+            };
+            match server.submit_response(
+                request_stream,
+                201,
+                "text/plain",
+                "accepted".as_bytes(),
+            ) {
+                Ok(_) => {}
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            }
+        }
+        while true {
+            let result = {
+                let sink = &mut scratch;
+                server.send_pending(sink[:])
+            };
+            let count = match result {
+                Ok(value) => value,
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            };
+            if count == 0 {
+                break;
+            }
+            let chunk = unsafe { byte_view.from_parts(&scratch[0] as raw<u8>, count) };
+            match client.receive(chunk) {
+                Ok(_) => {}
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            }
+        }
+        if client.has_message() {
+            let taken = client.take_response(allocator);
+            let response = match taken {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+                Err(_) => {
+                    client.close();
+                    server.close();
+                    testing.expect(false);
+                    unreachable();
+                }
+            };
+            testing.expect_eq(response.status, 201);
+            expect_bytes(vec_view(&response.body), "accepted");
+            completed = true;
+        }
+        turns += 1;
+    }
+    testing.expect(completed);
+    client.close();
+    server.close();
+}

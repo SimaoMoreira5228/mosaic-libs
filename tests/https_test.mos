@@ -1,0 +1,22 @@
+module tests.https_test;
+
+import https;
+import https.client;
+import https.server;
+import std.alloc.bump;
+import std.alloc.tracking;
+import std.core.result;
+import std.testing;
+
+test "https client rejects non-https urls" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
+    let allocator = tracking.share(&tracker);
+    let error = testing.expect_err(
+        client.request(allocator, "GET", "http://example.test/", "", "".as_bytes()),
+    );
+    testing.expect_eq(error, client.Error.InvalidUrl);
+}

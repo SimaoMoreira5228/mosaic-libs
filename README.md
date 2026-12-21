@@ -14,12 +14,15 @@ all packages.
 | `sodium` | SHA-256, HMAC-SHA256, BLAKE2b generichash, secretbox, random bytes, verification | libsodium (`sodium.h`, `-lsodium`) |
 | `tls` | Linear TLS client/server connections with certificate verification | GnuTLS (`gnutls/gnutls.h`, `-lgnutls`) |
 | `http` | Zero-copy HTTP/1.1 parser/serializer, TCP client and server | none beyond C11 sockets (Winsock on Windows) |
+| `http2` | HTTP/2 client/server over any byte transport, using nghttp2 for frames and HPACK | nghttp2 (`nghttp2/nghttp2.h`, `-lnghttp2`) |
+| `https` | TLS client/server speaking HTTP/1.1 or HTTP/2 via ALPN, with CA or system trust | inherits `tls` |
 
 `blake3` wraps the real BLAKE3 implementation, `sodium` binds libsodium's
 public C API directly, and `tls` binds GnuTLS directly; none of them implements
 cryptography in Mosaic. `http` contains its own HTTP/1.1 code and uses a small
 socket portability adapter (`packages/http/src/http_socket.c`) for POSIX and
-Windows sockets.
+Windows sockets. `http2` uses nghttp2 for HTTP/2 framing and HPACK, and `https`
+selects HTTP/2 or HTTP/1.1 with TLS ALPN through `http2` and `tls`.
 
 ## Using packages
 
@@ -76,6 +79,17 @@ let connection = tls.Connection.connect_with_ca(fd, c"example.com", c"/etc/ssl/c
 // connection.read(buffer[:]) / connection.write(bytes) / connection.close()
 ```
 
+```mosaic
+import http2;
+import http2.client;
+import https.client;
+
+// Low-level HTTP/2 sessions work in memory or over any byte transport.
+// http2.client.get/post and http2.server.serve_one use std.net TCP connections.
+let reply = https.client.get(allocator, "https://example.com/");
+// reply.protocol is Protocol.Http11 or Protocol.Http2 after ALPN negotiation.
+```
+
 ## Building and testing
 
 The repository root `mosaic.toml` is a test aggregator that depends on every
@@ -88,8 +102,8 @@ mosaic fmt --check $(find packages tests -name '*.mos')
 
 Install the native dependencies for the packages you use:
 
-- Debian/Ubuntu: `libsodium-dev`, `libgnutls28-dev`
-- Fedora: `libsodium-devel`, `gnutls-devel`
+- Debian/Ubuntu: `libsodium-dev`, `libgnutls28-dev`, `libnghttp2-dev`
+- Fedora: `libsodium-devel`, `gnutls-devel`, `nghttp2-devel`
 - BLAKE3: install `blake3.h` and `libblake3` (or build
   [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) with CMake)
 
