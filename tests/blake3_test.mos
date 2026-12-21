@@ -1,7 +1,6 @@
 module tests.blake3_test;
 
-import crypto;
-import crypto.blake3;
+import blake3;
 import std.core.bytes;
 import std.alloc.bump;
 import std.alloc.tracking;
@@ -11,7 +10,7 @@ import std.core.result;
 import std.core.str;
 import std.testing;
 
-fn expect_hex(digest: crypto.Digest, expected: string_view) {
+fn expect_hex(digest: blake3.Digest, expected: string_view) {
     var encoded: u8[64] = [
         0,
         0,
@@ -79,7 +78,7 @@ fn expect_hex(digest: crypto.Digest, expected: string_view) {
         0,
     ];
     let sink = &mut encoded;
-    let count = testing.expect_some(crypto.hex_encode(digest.as_bytes(), sink[:]));
+    let count = testing.expect_some(blake3.hex_encode(digest.as_bytes(), sink[:]));
     testing.expect_eq(count, 64);
     let actual = unsafe { string_view.from_parts(&encoded[0] as raw<u8>, count) };
     testing.expect_eq(actual, expected);

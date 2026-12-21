@@ -1,5 +1,5 @@
 [package]
-name = "crypto"
+name = "blake3"
 version = "0.1.0"
 sources = ["src"]
 

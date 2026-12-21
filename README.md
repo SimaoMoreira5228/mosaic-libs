@@ -10,12 +10,12 @@ all packages.
 | `serde` | Serializer/Serialize contracts and formatting helpers | none |
 | `json` | Owned JSON DOM, strict parser with escapes/Unicode, `serde.Serializer` writer | none |
 | `toml` | Flat dotted-key TOML documents, comments/arrays/strings, `serde.Serializer` writer | none |
-| `crypto` | Digest, hex, constant-time equality, BLAKE3 one-shot wrapper | `blake3` (`blake3.h`, `-lblake3`) |
+| `blake3` | Digest, hex, constant-time equality, BLAKE3 one-shot wrapper | `blake3` (`blake3.h`, `-lblake3`) |
 | `sodium` | SHA-256, HMAC-SHA256, BLAKE2b generichash, secretbox, random bytes, verification | libsodium (`sodium.h`, `-lsodium`) |
 | `tls` | Linear TLS client/server connections with certificate verification | GnuTLS (`gnutls/gnutls.h`, `-lgnutls`) |
 | `http` | Zero-copy HTTP/1.1 parser/serializer, TCP client and server | none beyond C11 sockets (Winsock on Windows) |
 
-`crypto` wraps the real BLAKE3 implementation, `sodium` binds libsodium's
+`blake3` wraps the real BLAKE3 implementation, `sodium` binds libsodium's
 public C API directly, and `tls` binds GnuTLS directly; none of them implements
 cryptography in Mosaic. `http` contains its own HTTP/1.1 code and uses a small
 socket portability adapter (`packages/http/src/http_socket.c`) for POSIX and
@@ -45,10 +45,10 @@ import std.alloc.tracking;
 ```
 
 ```mosaic
-import crypto.blake3;
+import blake3;
 
 let digest = blake3.hash("hello".as_bytes());
-// digest.as_bytes(), crypto.hex_encode(digest.as_bytes(), out[:])
+// digest.as_bytes(), blake3.hex_encode(digest.as_bytes(), out[:])
 ```
 
 ```mosaic
