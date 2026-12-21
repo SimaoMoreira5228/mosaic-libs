@@ -1,0 +1,67 @@
+module zstd;
+
+import c "zstd.h" as native;
+import std.core.bytes;
+import std.core.result;
+
+pub enum Error : Copy, Eq {
+    CompressionFailed,
+    DecompressionFailed,
+    OutputTooSmall,
+}
+
+fn input_pointer(bytes: byte_view) -> raw<void> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &bytes[0] as raw<u8> as raw<void>;
+}
+
+fn output_pointer(bytes: slice_mut<u8>) -> raw<void> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &raw mut bytes[0] as raw<u8> as raw<void>;
+}
+
+pub fn compress_bound(size: usize) -> usize {
+    return unsafe { native.ZSTD_compressBound(size as native.size_t) } as usize;
+}
+
+pub fn compress(
+    input: byte_view,
+    output: slice_mut<u8>,
+    level: c_int,
+) -> Result<usize, Error> {
+    let size = unsafe {
+        native.ZSTD_compress(
+            output_pointer(output),
+            output.len() as native.size_t,
+            input_pointer(input),
+            input.len() as native.size_t,
+            level,
+        )
+    };
+    if unsafe { native.ZSTD_isError(size) } != 0 {
+        return Err(Error.CompressionFailed);
+    }
+    return Ok(size as usize);
+}
+
+pub fn decompress(
+    input: byte_view,
+    output: slice_mut<u8>,
+) -> Result<usize, Error> {
+    let size = unsafe {
+        native.ZSTD_decompress(
+            output_pointer(output),
+            output.len() as native.size_t,
+            input_pointer(input),
+            input.len() as native.size_t,
+        )
+    };
+    if unsafe { native.ZSTD_isError(size) } != 0 {
+        return Err(Error.DecompressionFailed);
+    }
+    return Ok(size as usize);
+}

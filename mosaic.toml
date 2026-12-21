@@ -13,3 +13,5 @@ tls = { path = "packages/tls" }
 http = { path = "packages/http" }
 http2 = { path = "packages/http2" }
 https = { path = "packages/https" }
+sqlite = { path = "packages/sqlite" }
+zstd = { path = "packages/zstd" }

@@ -16,6 +16,8 @@ all packages.
 | `http` | Zero-copy HTTP/1.1 parser/serializer, TCP client and server | none beyond C11 sockets (Winsock on Windows) |
 | `http2` | HTTP/2 client/server over any byte transport, using nghttp2 for frames and HPACK | nghttp2 (`nghttp2/nghttp2.h`, `-lnghttp2`) |
 | `https` | TLS client/server speaking HTTP/1.1 or HTTP/2 via ALPN, with CA or system trust | inherits `tls` |
+| `sqlite` | Linear SQLite database/statement bindings with prepared statements and transactions | SQLite (`sqlite3.h`, `-lsqlite3`) |
+| `zstd` | Zstandard one-shot compression and decompression | zstd (`zstd.h`, `-lzstd`) |
 
 `blake3` wraps the real BLAKE3 implementation, `sodium` binds libsodium's
 public C API directly, and `tls` binds GnuTLS directly; none of them implements
@@ -112,8 +114,8 @@ mosaic fmt --check $(find packages tests -name '*.mos')
 
 Install the native dependencies for the packages you use:
 
-- Debian/Ubuntu: `libsodium-dev`, `libgnutls28-dev`, `libnghttp2-dev`
-- Fedora: `libsodium-devel`, `gnutls-devel`, `nghttp2-devel`
+- Debian/Ubuntu: `libsodium-dev`, `libgnutls28-dev`, `libnghttp2-dev`, `libsqlite3-dev`, `libzstd-dev`
+- Fedora: `libsodium-devel`, `gnutls-devel`, `nghttp2-devel`, `sqlite-devel`, `zstd-devel`
 - BLAKE3: install `blake3.h` and `libblake3` (or build
   [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) with CMake)
 

@@ -1,0 +1,227 @@
+module sqlite;
+
+import c "sqlite3.h" as native;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    Sqlite(c_int),
+    OutOfMemory,
+    InvalidColumn,
+}
+
+@linear
+pub struct Database {
+    handle: raw<native.sqlite3>;
+}
+
+@linear
+pub struct Statement {
+    handle: raw<native.sqlite3_stmt>;
+}
+
+fn text_length(pointer: raw<c_char>) -> usize {
+    var length: usize = 0;
+    while unsafe { *((pointer as usize + length) as raw<u8>) } != 0 {
+        length += 1;
+    }
+    return length;
+}
+
+fn text_pointer(text: string_view) -> raw<c_char> {
+    if text.len() == 0 {
+        return null;
+    }
+    return &text[0] as raw<u8> as raw<c_char>;
+}
+
+fn static_text(pointer: raw<void>) {
+    return;
+}
+
+fn noop_row(
+    context: raw<void>,
+    columns: c_int,
+    values: raw<raw<c_char>>,
+    names: raw<raw<c_char>>,
+) -> c_int {
+    return 0;
+}
+
+extend Database {
+    pub static fn open(path: c_string_view) -> Result<Database, Error> {
+        var handle: raw<native.sqlite3> = null;
+        let status = unsafe {
+            native.sqlite3_open_v2(
+                path.as_raw(),
+                &raw mut handle,
+                native.SQLITE_OPEN_READWRITE
+                    | native.SQLITE_OPEN_CREATE
+                    | native.SQLITE_OPEN_FULLMUTEX,
+                null,
+            )
+        };
+        if status != native.SQLITE_OK {
+            if handle != null {
+                unsafe { native.sqlite3_close(handle); }
+            }
+            return Err(Error.Sqlite(status));
+        }
+        return Ok(Database { handle: handle });
+    }
+
+    pub static fn memory() -> Result<Database, Error> {
+        return Database.open(c":memory:");
+    }
+
+    pub fn execute(&mut self, sql: string_view) -> Result<void, Error> {
+        let status = unsafe {
+            native.sqlite3_exec(
+                self.handle,
+                text_pointer(sql),
+                noop_row,
+                null,
+                null,
+            )
+        };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+
+    pub fn prepare(&mut self, sql: string_view) -> Result<Statement, Error> {
+        var statement: raw<native.sqlite3_stmt> = null;
+        let status = unsafe {
+            native.sqlite3_prepare_v2(
+                self.handle,
+                text_pointer(sql),
+                sql.len() as c_int,
+                &raw mut statement,
+                null,
+            )
+        };
+        if status != native.SQLITE_OK {
+            if statement != null {
+                unsafe { native.sqlite3_finalize(statement); }
+            }
+            return Err(Error.Sqlite(status));
+        }
+        if statement == null {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok(Statement { handle: statement });
+    }
+
+    pub fn last_insert_rowid(&self) -> i64 {
+        return unsafe { native.sqlite3_last_insert_rowid(self.handle) } as i64;
+    }
+
+    pub fn changes(&self) -> i64 {
+        return unsafe { native.sqlite3_changes64(self.handle) } as i64;
+    }
+
+    pub fn error_message(&self) -> string_view {
+        let pointer = unsafe { native.sqlite3_errmsg(self.handle) };
+        if pointer == null {
+            return "";
+        }
+        let length = unsafe { text_length(pointer) };
+        return unsafe { string_view.from_parts(pointer as raw<u8>, length as usize) };
+    }
+
+    pub fn close(self) -> Result<void, Error> {
+        let Database { handle } = self;
+        let status = unsafe { native.sqlite3_close(handle) };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+}
+
+extend Statement {
+    pub fn bind_i64(&mut self, index: c_int, value: i64) -> Result<void, Error> {
+        let status = unsafe {
+            native.sqlite3_bind_int64(self.handle, index, value as native.sqlite3_int64)
+        };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+
+    pub fn bind_text(&mut self, index: c_int, value: string_view) -> Result<void, Error> {
+        let status = unsafe {
+            native.sqlite3_bind_text(
+                self.handle,
+                index,
+                text_pointer(value),
+                value.len() as c_int,
+                static_text,
+            )
+        };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+
+    pub fn bind_null(&mut self, index: c_int) -> Result<void, Error> {
+        let status = unsafe { native.sqlite3_bind_null(self.handle, index) };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+
+    pub fn step(&mut self) -> Result<bool, Error> {
+        let status = unsafe { native.sqlite3_step(self.handle) };
+        if status == native.SQLITE_ROW {
+            return Ok(true);
+        }
+        if status == native.SQLITE_DONE {
+            return Ok(false);
+        }
+        return Err(Error.Sqlite(status));
+    }
+
+    pub fn reset(&mut self) -> Result<void, Error> {
+        let status = unsafe { native.sqlite3_reset(self.handle) };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+
+    pub fn column_i64(&self, index: c_int) -> i64 {
+        return unsafe { native.sqlite3_column_int64(self.handle, index) } as i64;
+    }
+
+    pub fn column_is_null(&self, index: c_int) -> bool {
+        return unsafe { native.sqlite3_column_type(self.handle, index) } == native.SQLITE_NULL;
+    }
+
+    pub fn column_text(&self, index: c_int) -> Option<string_view> {
+        if index < 0 || index >= unsafe { native.sqlite3_column_count(self.handle) } {
+            return None;
+        }
+        let pointer = unsafe { native.sqlite3_column_text(self.handle, index) };
+        if pointer == null {
+            return None;
+        }
+        let length = unsafe { native.sqlite3_column_bytes(self.handle, index) };
+        return Some(unsafe { string_view.from_parts(pointer, length as usize) });
+    }
+
+    pub fn finalize(self) -> Result<void, Error> {
+        let Statement { handle } = self;
+        let status = unsafe { native.sqlite3_finalize(handle) };
+        if status != native.SQLITE_OK {
+            return Err(Error.Sqlite(status));
+        }
+        return Ok();
+    }
+}
