@@ -90,6 +90,16 @@ let reply = https.client.get(allocator, "https://example.com/");
 // reply.protocol is Protocol.Http11 or Protocol.Http2 after ALPN negotiation.
 ```
 
+## TLS backend note
+
+`tls` currently binds GnuTLS directly through its C headers. It is LGPL-2.1+,
+supports TLS 1.2 and 1.3, ALPN, and works in threaded or single-threaded
+programs when each connection is owned by one thread. OpenSSL is intentionally
+not used. mbedTLS (Apache-2.0, small, thread support configurable at build
+time) was also evaluated as a future backend if GnuTLS's footprint or
+licensing becomes a problem; the package API is isolated around linear
+connections so a backend swap stays contained.
+
 ## Building and testing
 
 The repository root `mosaic.toml` is a test aggregator that depends on every
