@@ -6,26 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct h2_header {
-  char *name;
-  size_t name_length;
-  char *value;
-  size_t value_length;
-} h2_header;
-
-typedef struct h2_message {
-  int32_t stream_id;
-  int is_request;
-  int status;
-  char *method;
-  size_t method_length;
-  char *path;
-  size_t path_length;
-  h2_header *headers;
-  size_t header_count;
-  unsigned char *body;
-  size_t body_length;
-} h2_message;
+#include "h2_internal.h"
 
 typedef struct h2_stream {
   int32_t stream_id;
@@ -200,17 +181,6 @@ static void free_stream(h2_stream *stream) {
   free(stream);
 }
 
-static void free_message(h2_message *message) {
-  if (message == NULL) {
-    return;
-  }
-  free(message->method);
-  free(message->path);
-  free_header_array(message->headers, message->header_count);
-  free(message->body);
-  free(message);
-}
-
 static int enqueue_stream_message(h2_session *session, h2_stream *stream) {
   h2_message *message = calloc(1, sizeof(h2_message));
   if (message == NULL) {
@@ -230,7 +200,7 @@ static int enqueue_stream_message(h2_session *session, h2_stream *stream) {
   if (stream->header_count > 0) {
     message->headers = calloc(stream->header_count, sizeof(h2_header));
     if (message->headers == NULL) {
-      free_message(message);
+      h2_message_destroy(message);
       return -1;
     }
     message->header_count = stream->header_count;
@@ -242,7 +212,7 @@ static int enqueue_stream_message(h2_session *session, h2_stream *stream) {
       target->name_length = source->name_length;
       target->value_length = source->value_length;
       if (target->name == NULL || target->value == NULL) {
-        free_message(message);
+        h2_message_destroy(message);
         return -1;
       }
     }
@@ -252,7 +222,7 @@ static int enqueue_stream_message(h2_session *session, h2_stream *stream) {
   if ((stream->method_length > 0 && message->method == NULL) ||
       (stream->path_length > 0 && message->path == NULL) ||
       (stream->body_length > 0 && message->body == NULL)) {
-    free_message(message);
+    h2_message_destroy(message);
     return -1;
   }
   if (session->message_count == session->message_capacity) {
@@ -261,7 +231,7 @@ static int enqueue_stream_message(h2_session *session, h2_stream *stream) {
     h2_message **grown =
         realloc(session->messages, next * sizeof(h2_message *));
     if (grown == NULL) {
-      free_message(message);
+      h2_message_destroy(message);
       return -1;
     }
     session->messages = grown;
@@ -474,7 +444,7 @@ void mosaic_h2_free(mosaic_h2_session handle) {
   free(session->streams);
   for (size_t index = session->message_head;
        index < session->message_head + session->message_count; ++index) {
-    free_message(session->messages[index]);
+    h2_message_destroy(session->messages[index]);
   }
   free(session->messages);
   free(session);
@@ -636,130 +606,4 @@ mosaic_h2_message mosaic_h2_take_message(mosaic_h2_session handle) {
     session->message_head = 0;
   }
   return (mosaic_h2_message)(intptr_t)message;
-}
-
-void mosaic_h2_message_free(mosaic_h2_message handle) {
-  free_message(message_of(handle));
-}
-
-long long mosaic_h2_message_stream(mosaic_h2_message handle) {
-  h2_message *message = message_of(handle);
-  return message == NULL ? 0 : (long long)message->stream_id;
-}
-
-int mosaic_h2_message_is_request(mosaic_h2_message handle) {
-  h2_message *message = message_of(handle);
-  return message != NULL && message->is_request ? 1 : 0;
-}
-
-int mosaic_h2_message_status(mosaic_h2_message handle) {
-  h2_message *message = message_of(handle);
-  return message == NULL ? 0 : message->status;
-}
-
-const char *mosaic_h2_message_method(mosaic_h2_message handle, size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = message == NULL ? 0 : message->method_length;
-  }
-  return message == NULL ? NULL : message->method;
-}
-
-const char *mosaic_h2_message_path(mosaic_h2_message handle, size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = message == NULL ? 0 : message->path_length;
-  }
-  return message == NULL ? NULL : message->path;
-}
-
-static int same_name(const char *left, size_t left_length, const char *right,
-                     size_t right_length) {
-  if (left_length != right_length) {
-    return 0;
-  }
-  for (size_t index = 0; index < left_length; ++index) {
-    unsigned char a = (unsigned char)left[index];
-    unsigned char b = (unsigned char)right[index];
-    if (a >= 'A' && a <= 'Z') {
-      a = (unsigned char)(a + 32);
-    }
-    if (b >= 'A' && b <= 'Z') {
-      b = (unsigned char)(b + 32);
-    }
-    if (a != b) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
-const char *mosaic_h2_message_header(mosaic_h2_message handle, const char *name,
-                                     size_t name_length, size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = 0;
-  }
-  if (message == NULL) {
-    return NULL;
-  }
-  for (size_t index = 0; index < message->header_count; ++index) {
-    h2_header *header = &message->headers[index];
-    if (same_name(header->name, header->name_length, name, name_length)) {
-      if (length != NULL) {
-        *length = header->value_length;
-      }
-      return header->value;
-    }
-  }
-  return NULL;
-}
-
-size_t mosaic_h2_message_header_count(mosaic_h2_message handle) {
-  h2_message *message = message_of(handle);
-  return message == NULL ? 0 : message->header_count;
-}
-
-const char *mosaic_h2_message_header_name(mosaic_h2_message handle,
-                                          size_t index, size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = 0;
-  }
-  if (message == NULL || index >= message->header_count) {
-    return NULL;
-  }
-  if (length != NULL) {
-    *length = message->headers[index].name_length;
-  }
-  return message->headers[index].name;
-}
-
-const char *mosaic_h2_message_header_value(mosaic_h2_message handle,
-                                           size_t index, size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = 0;
-  }
-  if (message == NULL || index >= message->header_count) {
-    return NULL;
-  }
-  if (length != NULL) {
-    *length = message->headers[index].value_length;
-  }
-  return message->headers[index].value;
-}
-
-const unsigned char *mosaic_h2_message_body(mosaic_h2_message handle,
-                                            size_t *length) {
-  h2_message *message = message_of(handle);
-  if (length != NULL) {
-    *length = message == NULL ? 0 : message->body_length;
-  }
-  return message == NULL ? NULL : message->body;
-}
-
-const char *mosaic_h2_strerror(int error) {
-  const char *text = nghttp2_strerror(error);
-  return text == NULL ? "unknown HTTP/2 error" : text;
 }
