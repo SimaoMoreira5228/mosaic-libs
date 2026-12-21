@@ -20,7 +20,7 @@ jobs:
       - name: Build BLAKE3
         run: |
           git clone --depth 1 --branch 1.8.3 https://github.com/BLAKE3-team/BLAKE3.git /tmp/blake3
-          cmake -S /tmp/blake3/c -B /tmp/blake3/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          cmake -S /tmp/blake3/c -B /tmp/blake3/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu
           cmake --build /tmp/blake3/build
           sudo cmake --install /tmp/blake3/build
           sudo ldconfig
