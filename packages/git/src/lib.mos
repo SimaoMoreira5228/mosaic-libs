@@ -1,0 +1,169 @@
+module git;
+
+import sha1;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    InvalidObjectKind,
+    CryptoFailed,
+    OutputTooSmall,
+}
+
+fn same_text(left: string_view, expected: string_view) -> bool {
+    let right = expected.as_bytes();
+    let source = left.as_bytes();
+    if source.len() != right.len() {
+        return false;
+    }
+    var index: usize = 0;
+    while index < source.len() {
+        if source[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn valid_kind(kind: string_view) -> bool {
+    return same_text(kind, "blob")
+        || same_text(kind, "tree")
+        || same_text(kind, "commit")
+        || same_text(kind, "tag");
+}
+
+pub fn object_digest(kind: string_view, body: byte_view) -> Result<sha1.Digest, Error> {
+    if !valid_kind(kind) {
+        return Err(Error.InvalidObjectKind);
+    }
+    var header: u8[32] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var index: usize = 0;
+    let kind_bytes = kind.as_bytes();
+    var kind_index: usize = 0;
+    while kind_index < kind_bytes.len() {
+        header[index] = kind_bytes[kind_index];
+        index += 1;
+        kind_index += 1;
+    }
+    header[index] = 32;
+    index += 1;
+    var length = body.len() as u64;
+    if length == 0 {
+        header[index] = 48;
+        index += 1;
+    } else {
+        var digits: u8[20] = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        var count: usize = 0;
+        while length > 0 {
+            digits[count] = (length % 10) as u8 + 48;
+            count += 1;
+            length /= 10;
+        }
+        while count > 0 {
+            count -= 1;
+            header[index] = digits[count];
+            index += 1;
+        }
+    }
+    header[index] = 0;
+    index += 1;
+    let header_bytes = unsafe { byte_view.from_parts(&header[0] as raw<u8>, index) };
+
+    var hasher = match sha1.Hasher.new() {
+        Ok(value) => value,
+        Err(_) => return Err(Error.CryptoFailed),
+    };
+    match hasher.update(header_bytes) {
+        Ok(_) => {}
+        Err(_) => {
+            hasher.abandon();
+            return Err(Error.CryptoFailed);
+        }
+    }
+    match hasher.update(body) {
+        Ok(_) => {}
+        Err(_) => {
+            hasher.abandon();
+            return Err(Error.CryptoFailed);
+        }
+    }
+    return match hasher.finish() {
+        Ok(digest) => Ok(digest),
+        Err(_) => Err(Error.CryptoFailed),
+    };
+}
+
+pub fn blob_digest(body: byte_view) -> Result<sha1.Digest, Error> {
+    return object_digest("blob", body);
+}
+
+pub fn object_hex(
+    kind: string_view,
+    body: byte_view,
+    out: slice_mut<u8>,
+) -> Result<usize, Error> {
+    let digest = match object_digest(kind, body) {
+        Ok(value) => value,
+        Err(error) => return Err(error),
+    };
+    return match sha1.hex_encode(digest.as_bytes(), out) {
+        Some(length) => Ok(length),
+        None => Err(Error.OutputTooSmall),
+    };
+}

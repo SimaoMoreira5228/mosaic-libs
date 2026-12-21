@@ -17,3 +17,5 @@ sqlite = { path = "packages/sqlite" }
 zstd = { path = "packages/zstd" }
 glob = { path = "packages/glob" }
 walk = { path = "packages/walk" }
+sha1 = { path = "packages/sha1" }
+git = { path = "packages/git" }

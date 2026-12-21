@@ -1,0 +1,96 @@
+module tests.git_test;
+
+import git;
+import sha1;
+import std.core.result;
+import std.core.str;
+import std.testing;
+
+const ZERO_40: u8[40] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
+
+fn expect_hex(bytes: byte_view, expected: string_view) {
+    var buffer = ZERO_40;
+    let sink = &mut buffer;
+    let length = testing.expect_some(sha1.hex_encode(bytes, sink[:]));
+    let other = expected.as_bytes();
+    testing.expect_eq(length, other.len());
+    var index: usize = 0;
+    while index < length {
+        testing.expect_eq(buffer[index], other[index]);
+        index += 1;
+    }
+}
+
+test "git computes standard blob and tree object IDs" {
+    expect_hex(
+        testing.expect_ok(git.blob_digest("".as_bytes())).as_bytes(),
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+    );
+    expect_hex(
+        testing.expect_ok(git.blob_digest("hello\n".as_bytes())).as_bytes(),
+        "ce013625030ba8dba906f756967f9e9ca394464a",
+    );
+    expect_hex(
+        testing.expect_ok(git.object_digest("tree", "".as_bytes())).as_bytes(),
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    );
+}
+
+test "git encodes object IDs and rejects invalid kinds" {
+    var output = ZERO_40;
+    let sink = &mut output;
+    let length = testing.expect_ok(git.object_hex("blob", "hello\n".as_bytes(), sink[:]));
+    let expected = "ce013625030ba8dba906f756967f9e9ca394464a".as_bytes();
+    testing.expect_eq(length, expected.len());
+    var index: usize = 0;
+    while index < length {
+        testing.expect_eq(output[index], expected[index]);
+        index += 1;
+    }
+
+    testing.expect(git.object_digest("invalid", "".as_bytes()).is_err());
+    var tiny: u8[4] = [0, 0, 0, 0];
+    let tiny_sink = &mut tiny;
+    testing.expect(git.object_hex("blob", "hello\n".as_bytes(), tiny_sink[:]).is_err());
+}

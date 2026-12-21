@@ -1,0 +1,148 @@
+module sha1;
+
+import c "sha1_native.h" with "src/sha1_native.c" as native;
+import std.core.bytes;
+import std.core.result;
+
+pub enum Error : Copy, Eq {
+    InitFailed,
+    UpdateFailed,
+    FinalFailed,
+    HashFailed,
+}
+
+pub struct Digest : Copy, Eq {
+    pub bytes: u8[20];
+}
+
+fn zero_digest() -> u8[20] {
+    return [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}
+
+fn bytes_pointer(bytes: byte_view) -> raw<u8> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &bytes[0] as raw<u8>;
+}
+
+extend Digest {
+    pub fn as_bytes(&self) -> byte_view {
+        return unsafe { byte_view.from_parts(&self.bytes[0] as raw<u8>, 20) };
+    }
+
+    pub fn equals(&self, other: &Digest) -> bool {
+        return constant_time_eq(self.as_bytes(), other.as_bytes());
+    }
+}
+
+pub fn constant_time_eq(left: byte_view, right: byte_view) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    var difference: u8 = 0;
+    var index: usize = 0;
+    while index < left.len() {
+        difference = difference | (left[index] ^ right[index]);
+        index += 1;
+    }
+    return difference == 0;
+}
+
+pub fn hash(data: byte_view) -> Result<Digest, Error> {
+    var digest = Digest { bytes: zero_digest() };
+    let status = unsafe {
+        native.mosaic_sha1_hash(
+            bytes_pointer(data),
+            data.len() as native.size_t,
+            &raw mut digest.bytes[0],
+        )
+    };
+    if status != 0 {
+        return Err(Error.HashFailed);
+    }
+    return Ok(digest);
+}
+
+@linear
+pub struct Hasher {
+    handle: native.mosaic_sha1_hasher;
+}
+
+extend Hasher {
+    pub static fn new() -> Result<Hasher, Error> {
+        let handle = unsafe { native.mosaic_sha1_hasher_new() };
+        if handle == 0 {
+            return Err(Error.InitFailed);
+        }
+        return Ok(Hasher { handle: handle });
+    }
+
+    pub fn update(&mut self, data: byte_view) -> Result<void, Error> {
+        let status = unsafe {
+            native.mosaic_sha1_hasher_update(
+                self.handle,
+                bytes_pointer(data),
+                data.len() as native.size_t,
+            )
+        };
+        if status != 0 {
+            return Err(Error.UpdateFailed);
+        }
+        return Ok();
+    }
+
+    pub fn finish(self) -> Result<Digest, Error> {
+        let Hasher { handle } = self;
+        var digest = Digest { bytes: zero_digest() };
+        let status = unsafe {
+            native.mosaic_sha1_hasher_final(handle, &raw mut digest.bytes[0])
+        };
+        if status != 0 {
+            return Err(Error.FinalFailed);
+        }
+        return Ok(digest);
+    }
+
+    pub fn abandon(self) {
+        let Hasher { handle } = self;
+        unsafe { native.mosaic_sha1_hasher_free(handle); }
+    }
+}
+
+const HEX_DIGITS: string_view = "0123456789abcdef";
+
+pub fn hex_encode(bytes: byte_view, out: slice_mut<u8>) -> Option<usize> {
+    if out.len() < bytes.len() * 2 {
+        return None;
+    }
+    var index: usize = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        out[index * 2] = HEX_DIGITS[(byte >> 4) as usize];
+        out[index * 2 + 1] = HEX_DIGITS[(byte & 15) as usize];
+        index += 1;
+    }
+    return Some(bytes.len() * 2);
+}

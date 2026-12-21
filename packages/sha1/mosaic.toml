@@ -1,0 +1,12 @@
+[package]
+name = "sha1"
+version = "0.1.0"
+sources = ["src"]
+
+[c.native]
+headers = ["sha1_native.h"]
+sources = ["src/sha1_native.c"]
+include_dirs = ["include"]
+standard = "c11"
+link_flags_windows = ["-lbcrypt"]
+link_flags_freebsd = ["-lmd"]

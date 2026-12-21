@@ -12,6 +12,8 @@ all packages.
 | `toml` | Flat dotted-key TOML documents, comments/arrays/strings, `serde.Serializer` writer | none |
 | `blake3` | Digest, hex, constant-time equality, BLAKE3 one-shot wrapper | `blake3` (`blake3.h`, `-lblake3`) |
 | `sodium` | SHA-256, HMAC-SHA256, BLAKE2b generichash, secretbox, random bytes, verification | libsodium (`sodium.h`, `-lsodium`) |
+| `sha1` | SHA-1 one-shot and incremental hashing, hex encoding, using OS crypto providers | OS crypto (Linux AF_ALG, Windows BCrypt, Apple CommonCrypto) |
+| `git` | Git object digest and hex helpers over SHA-1 | `sha1` |
 | `tls` | Linear TLS client/server connections with certificate verification | GnuTLS (`gnutls/gnutls.h`, `-lgnutls`) |
 | `http` | Zero-copy HTTP/1.1 parser/serializer, TCP client and server | none beyond C11 sockets (Winsock on Windows) |
 | `http2` | HTTP/2 client/server over any byte transport, using nghttp2 for frames and HPACK | nghttp2 (`nghttp2/nghttp2.h`, `-lnghttp2`) |
