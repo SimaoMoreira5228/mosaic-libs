@@ -150,6 +150,29 @@ mosaic_http_fd mosaic_http_tcp_accept(mosaic_http_fd listener) {
   return descriptor_of(accepted);
 }
 
+int mosaic_http_local_port(mosaic_http_fd listener) {
+  struct sockaddr_storage address;
+  memset(&address, 0, sizeof(address));
+#ifdef _WIN32
+  int length = (int)sizeof(address);
+#else
+  socklen_t length = sizeof(address);
+#endif
+  if (getsockname(native_of(listener), (struct sockaddr *)&address, &length) !=
+      0) {
+    return -1;
+  }
+  if (address.ss_family == AF_INET) {
+    struct sockaddr_in *ipv4 = (struct sockaddr_in *)&address;
+    return (int)ntohs(ipv4->sin_port);
+  }
+  if (address.ss_family == AF_INET6) {
+    struct sockaddr_in6 *ipv6 = (struct sockaddr_in6 *)&address;
+    return (int)ntohs(ipv6->sin6_port);
+  }
+  return -1;
+}
+
 long long mosaic_http_send(mosaic_http_fd fd, const unsigned char *data,
                            size_t length) {
   if (length == 0) {

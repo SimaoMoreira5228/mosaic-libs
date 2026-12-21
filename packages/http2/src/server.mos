@@ -1,6 +1,7 @@
 module http2.server;
 
 import http2;
+import std.alloc.vec;
 import std.core.alloc;
 import std.core.bytes;
 import std.core.result;
@@ -33,6 +34,85 @@ fn drain(server: &mut http2.Server, stream: &mut net.TcpStream, scratch: slice_m
             Err(_) => return Err(Error.SendFailed),
         }
     }
+    return Ok();
+}
+
+pub fn serve<A: alloc.Allocator + Copy, F: Fn(&mut http2.Server, http2.Request<A>)>(
+    allocator: A,
+    stream: &mut net.TcpStream,
+    handler: F,
+) -> Result<void, Error> {
+    var server = match http2.Server.new() {
+        Ok(value) => value,
+        Err(_) => return Err(Error.ProtocolFailed),
+    };
+    var scratch: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var fill: usize = 0;
+    while fill < 1024 {
+        if scratch.try_push(0).is_err() {
+            server.close();
+            return Err(Error.OutOfMemory);
+        }
+        fill += 1;
+    }
+    while true {
+        match drain(&mut server, stream, scratch.as_slice_mut()) {
+            Ok(_) => {}
+            Err(error) => {
+                server.close();
+                return Err(error);
+            }
+        }
+        while server.has_message() {
+            let request = match server.take_request(allocator) {
+                Ok(Some(value)) => value,
+                Ok(None) => {
+                    server.close();
+                    return Err(Error.ProtocolFailed);
+                }
+                Err(_) => {
+                    server.close();
+                    return Err(Error.OutOfMemory);
+                }
+            };
+            handler(&mut server, request);
+            match drain(&mut server, stream, scratch.as_slice_mut()) {
+                Ok(_) => {}
+                Err(error) => {
+                    server.close();
+                    return Err(error);
+                }
+            }
+        }
+        let read = match stream.read(scratch.as_slice_mut()) {
+            Ok(value) => value,
+            Err(_) => {
+                server.close();
+                return Err(Error.ReceiveFailed);
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let chunk = unsafe {
+            byte_view.from_parts(scratch.as_pointer(), read)
+        };
+        match server.receive(chunk) {
+            Ok(_) => {}
+            Err(_) => {
+                server.close();
+                return Err(Error.ProtocolFailed);
+            }
+        }
+    }
+    match drain(&mut server, stream, scratch.as_slice_mut()) {
+        Ok(_) => {}
+        Err(error) => {
+            server.close();
+            return Err(error);
+        }
+    }
+    server.close();
     return Ok();
 }
 

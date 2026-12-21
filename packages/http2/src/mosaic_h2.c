@@ -9,6 +9,13 @@
 
 #include "h2_internal.h"
 
+typedef struct h2_out_chunk {
+  unsigned char *data;
+  size_t length;
+  size_t offset;
+  struct h2_out_chunk *next;
+} h2_out_chunk;
+
 typedef struct h2_stream {
   int32_t stream_id;
   int is_request;
@@ -26,6 +33,11 @@ typedef struct h2_stream {
   unsigned char *out_body;
   size_t out_body_length;
   size_t out_body_offset;
+  h2_out_chunk *out_head;
+  h2_out_chunk *out_tail;
+  int streaming;
+  int streaming_finished;
+  int deferred;
   int complete;
 } h2_stream;
 
@@ -179,6 +191,13 @@ static void free_stream(h2_stream *stream) {
   free_header_array(stream->headers, stream->header_count);
   free(stream->body);
   free(stream->out_body);
+  h2_out_chunk *chunk = stream->out_head;
+  while (chunk != NULL) {
+    h2_out_chunk *next = chunk->next;
+    free(chunk->data);
+    free(chunk);
+    chunk = next;
+  }
   free(stream);
 }
 
@@ -354,6 +373,32 @@ static ssize_t read_body(nghttp2_session *native, int32_t stream_id,
   (void)stream_id;
   (void)user_data;
   h2_stream *stream = source->ptr;
+  if (stream->streaming) {
+    if (stream->out_head == NULL) {
+      if (stream->streaming_finished) {
+        *data_flags |= NGHTTP2_DATA_FLAG_EOF;
+        return 0;
+      }
+      stream->deferred = 1;
+      return NGHTTP2_ERR_DEFERRED;
+    }
+    h2_out_chunk *chunk = stream->out_head;
+    size_t remaining = chunk->length - chunk->offset;
+    size_t count = remaining < length ? remaining : length;
+    if (count > 0) {
+      memcpy(buffer, chunk->data + chunk->offset, count);
+      chunk->offset += count;
+    }
+    if (chunk->offset >= chunk->length) {
+      stream->out_head = chunk->next;
+      if (stream->out_head == NULL) {
+        stream->out_tail = NULL;
+      }
+      free(chunk->data);
+      free(chunk);
+    }
+    return (ssize_t)count;
+  }
   size_t remaining = stream->out_body_length - stream->out_body_offset;
   size_t count = remaining < length ? remaining : length;
   if (count > 0) {
@@ -547,6 +592,8 @@ int mosaic_h2_submit_response(mosaic_h2_session handle, long long stream_id,
   return nghttp2_submit_response(session->native, (int32_t)stream_id, nvs,
                                  count, provider_pointer);
 }
+
+#include "h2_streaming.inc"
 
 int mosaic_h2_receive(mosaic_h2_session handle, const unsigned char *data,
                       size_t length) {

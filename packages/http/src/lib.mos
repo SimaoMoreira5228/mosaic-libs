@@ -17,6 +17,8 @@ pub enum Error : Copy, Eq {
     BadContentLength,
     UnsupportedTransferEncoding,
     OutOfMemory,
+    BadChunk,
+    OutputTooSmall,
 }
 
 pub enum BuildError : Copy, Eq {
@@ -471,6 +473,47 @@ pub fn encode_request<A: alloc.Allocator + Copy>(
     return Ok(out);
 }
 
+pub fn encode_response_head<A: alloc.Allocator + Copy>(
+    allocator: A,
+    status: u16,
+    reason: string_view,
+    content_type: string_view,
+    content_length: Option<usize>,
+    chunked: bool,
+    keep_alive: bool,
+) -> Result<vec.Vec<u8, A>, BuildError> {
+    var out: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    try push_text(&mut out, "HTTP/1.1 ");
+    try push_u64(&mut out, status as u64);
+    try push_text(&mut out, " ");
+    try push_text(&mut out, reason);
+    try push_text(&mut out, "\r\n");
+    if chunked {
+        try push_text(&mut out, "Transfer-Encoding: chunked\r\n");
+    } else {
+        match content_length {
+            Some(length) => {
+                try push_text(&mut out, "Content-Length: ");
+                try push_u64(&mut out, length as u64);
+                try push_text(&mut out, "\r\n");
+            }
+            None => {}
+        }
+    }
+    if keep_alive {
+        try push_text(&mut out, "Connection: keep-alive\r\n");
+    } else {
+        try push_text(&mut out, "Connection: close\r\n");
+    }
+    if content_type.len() > 0 {
+        try push_text(&mut out, "Content-Type: ");
+        try push_text(&mut out, content_type);
+        try push_text(&mut out, "\r\n");
+    }
+    try push_text(&mut out, "\r\n");
+    return Ok(out);
+}
+
 pub fn encode_response<A: alloc.Allocator + Copy>(
     allocator: A,
     status: u16,
@@ -478,20 +521,172 @@ pub fn encode_response<A: alloc.Allocator + Copy>(
     content_type: string_view,
     body: byte_view,
 ) -> Result<vec.Vec<u8, A>, BuildError> {
-    var out: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-    try push_text(&mut out, "HTTP/1.1 ");
-    try push_u64(&mut out, status as u64);
-    try push_text(&mut out, " ");
-    try push_text(&mut out, reason);
-    try push_text(&mut out, "\r\nContent-Length: ");
-    try push_u64(&mut out, body.len() as u64);
-    try push_text(&mut out, "\r\nConnection: close\r\n");
-    if content_type.len() > 0 {
-        try push_text(&mut out, "Content-Type: ");
-        try push_text(&mut out, content_type);
-        try push_text(&mut out, "\r\n");
-    }
-    try push_text(&mut out, "\r\n");
+    var out = try encode_response_head(
+        allocator,
+        status,
+        reason,
+        content_type,
+        Some(body.len()),
+        false,
+        false,
+    );
     try push_bytes(&mut out, body);
     return Ok(out);
+}
+
+pub const CHUNK_END: string_view = "0\r\n\r\n";
+
+const HEX_LOWER: string_view = "0123456789abcdef";
+
+pub fn encode_chunk_header(length: usize, out: slice_mut<u8>) -> Option<usize> {
+    var digits: u8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    var count: usize = 0;
+    var remaining = length;
+    if remaining == 0 {
+        digits[0] = 48;
+        count = 1;
+    } else {
+        while remaining > 0 {
+            digits[count] = HEX_LOWER[remaining & 15];
+            count += 1;
+            remaining >>= 4;
+        }
+    }
+    if out.len() < count + 2 {
+        return None;
+    }
+    var index: usize = 0;
+    while index < count {
+        out[index] = digits[count - 1 - index];
+        index += 1;
+    }
+    out[count] = 13;
+    out[count + 1] = 10;
+    return Some(count + 2);
+}
+
+pub fn encode_chunk<A: alloc.Allocator + Copy>(
+    allocator: A,
+    data: byte_view,
+) -> Result<vec.Vec<u8, A>, BuildError> {
+    var out: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var header: u8[24] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let sink = &mut header;
+    let header_length = match encode_chunk_header(data.len(), sink[:]) {
+        Some(value) => value,
+        None => return Err(BuildError.OutOfMemory),
+    };
+    let header_view = unsafe {
+        byte_view.from_parts(&header[0] as raw<u8>, header_length)
+    };
+    try push_bytes(&mut out, header_view);
+    try push_bytes(&mut out, data);
+    try push_text(&mut out, "\r\n");
+    return Ok(out);
+}
+
+pub struct ChunkedDecode : Copy {
+    pub consumed: usize;
+    pub length: usize;
+}
+
+fn parse_hex(size_text: byte_view) -> Option<usize> {
+    if size_text.len() == 0 {
+        return None;
+    }
+    var value: usize = 0;
+    var index: usize = 0;
+    while index < size_text.len() {
+        let byte = size_text[index];
+        if byte == 59 {
+            if index == 0 {
+                return None;
+            }
+            break;
+        }
+        var digit: usize = 0;
+        if byte >= 48 && byte <= 57 {
+            digit = (byte - 48) as usize;
+        } else if byte >= 97 && byte <= 102 {
+            digit = (byte - 97 + 10) as usize;
+        } else if byte >= 65 && byte <= 70 {
+            digit = (byte - 65 + 10) as usize;
+        } else {
+            return None;
+        }
+        if value > (usize.max_value() - digit) / 16 {
+            return None;
+        }
+        value = value * 16 + digit;
+        index += 1;
+    }
+    return Some(value);
+}
+
+pub fn decode_chunked(input: byte_view, output: slice_mut<u8>) -> Result<ChunkedDecode, Error> {
+    var offset: usize = 0;
+    var written: usize = 0;
+    while true {
+        let line = try take_line(input[offset:input.len()]);
+        offset = input.len() - line.rest.len();
+        let size = match parse_hex(line.content) {
+            Some(value) => value,
+            None => return Err(Error.BadChunk),
+        };
+        if size == 0 {
+            while true {
+                let trailer = try take_line(input[offset:input.len()]);
+                offset = input.len() - trailer.rest.len();
+                if trailer.content.len() == 0 {
+                    return Ok(ChunkedDecode { consumed: offset, length: written });
+                }
+            }
+        }
+        if input.len() - offset < size {
+            return Err(Error.Incomplete);
+        }
+        if output.len() - written < size {
+            return Err(Error.OutputTooSmall);
+        }
+        var index: usize = 0;
+        while index < size {
+            output[written + index] = input[offset + index];
+            index += 1;
+        }
+        offset += size;
+        if input.len() - offset < 2 {
+            return Err(Error.Incomplete);
+        }
+        if input[offset] != 13 || input[offset + 1] != 10 {
+            return Err(Error.BadChunk);
+        }
+        offset += 2;
+        written += size;
+    }
+    return Err(Error.Incomplete);
 }

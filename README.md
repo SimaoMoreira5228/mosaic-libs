@@ -15,8 +15,8 @@ all packages.
 | `sha1` | SHA-1 one-shot and incremental hashing, hex encoding, using OS crypto providers | OS crypto (Linux AF_ALG, Windows BCrypt, Apple CommonCrypto) |
 | `git` | Git object digest and hex helpers over SHA-1 | `sha1` |
 | `tls` | Linear TLS client/server connections with certificate verification | GnuTLS (`gnutls/gnutls.h`, `-lgnutls`) |
-| `http` | Zero-copy HTTP/1.1 parser/serializer, TCP client and server | none beyond C11 sockets (Winsock on Windows) |
-| `http2` | HTTP/2 client/server over any byte transport, using nghttp2 for frames and HPACK | nghttp2 (`nghttp2/nghttp2.h`, `-lnghttp2`) |
+| `http` | Zero-copy HTTP/1.1 parser/serializer, chunked streaming responses, keep-alive and concurrent TCP server | none beyond C11 sockets (Winsock on Windows) |
+| `http2` | HTTP/2 client/server over any byte transport, streamed multiplexed responses, using nghttp2 for frames and HPACK | nghttp2 (`nghttp2/nghttp2.h`, `-lnghttp2`) |
 | `https` | TLS client/server speaking HTTP/1.1 or HTTP/2 via ALPN, with CA or system trust | inherits `tls` |
 | `sqlite` | Linear SQLite database/statement bindings with prepared statements and transactions | SQLite (`sqlite3.h`, `-lsqlite3`) |
 | `zstd` | Zstandard one-shot compression and decompression | zstd (`zstd.h`, `-lzstd`) |

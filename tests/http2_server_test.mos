@@ -1,0 +1,196 @@
+module tests.http2_server_test;
+
+import http2;
+import http2.server;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.global;
+import std.net;
+import std.testing;
+import std.thread;
+
+fn zero_buffer(size: usize) -> vec.Vec<u8, global.Global> {
+    var buffer: vec.Vec<u8, global.Global> = vec.Vec.new_in(global.Global {});
+    var index: usize = 0;
+    while index < size {
+        buffer.try_push(0).unwrap();
+        index += 1;
+    }
+    return buffer;
+}
+
+fn same_bytes(actual: byte_view, expected: string_view) -> bool {
+    let other = expected.as_bytes();
+    if actual.len() != other.len() {
+        return false;
+    }
+    var index: usize = 0;
+    while index < actual.len() {
+        if actual[index] != other[index] {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn expect_bytes(actual: byte_view, expected: string_view) {
+    testing.expect(same_bytes(actual, expected));
+}
+
+fn vec_view(buffer: &vec.Vec<u8, global.Global>) -> byte_view {
+    return unsafe { byte_view.from_parts(buffer.as_pointer(), buffer.len()) };
+}
+
+fn pump_client(
+    client: &mut http2.Client,
+    server: &mut http2.Server,
+    scratch: &mut vec.Vec<u8, global.Global>,
+) {
+    while true {
+        let count = testing.expect_ok(client.send_pending(scratch.as_slice_mut()));
+        if count == 0 {
+            break;
+        }
+        let chunk = unsafe { byte_view.from_parts(scratch.as_pointer(), count) };
+        testing.expect_ok(server.receive(chunk));
+    }
+}
+
+fn pump_server(
+    server: &mut http2.Server,
+    client: &mut http2.Client,
+    scratch: &mut vec.Vec<u8, global.Global>,
+) {
+    while true {
+        let count = testing.expect_ok(server.send_pending(scratch.as_slice_mut()));
+        if count == 0 {
+            break;
+        }
+        let chunk = unsafe { byte_view.from_parts(scratch.as_pointer(), count) };
+        testing.expect_ok(client.receive(chunk));
+    }
+}
+
+test "http2 server streams responses on concurrent streams" {
+    var scratch = zero_buffer(512);
+    var client = http2.Client.new().unwrap();
+    var server = http2.Server.new().unwrap();
+    let first_id = testing.expect_ok(
+        client.submit("GET", "http", "example.test", "/first", "", "".as_bytes()),
+    );
+    let second_id = testing.expect_ok(
+        client.submit("GET", "http", "example.test", "/second", "", "".as_bytes()),
+    );
+    pump_client(&mut client, &mut server, &mut scratch);
+
+    let first = testing.expect_some(server.take_request(global.Global {}).unwrap());
+    let second = testing.expect_some(server.take_request(global.Global {}).unwrap());
+    testing.expect(
+        (first.stream_id == first_id && second.stream_id == second_id)
+            || (first.stream_id == second_id && second.stream_id == first_id),
+    );
+
+    testing.expect_ok(server.begin_response(first.stream_id, 200, "text/plain"));
+    testing.expect_ok(server.write_response(first.stream_id, "first".as_bytes()));
+    testing.expect_ok(server.begin_response(second.stream_id, 200, "text/plain"));
+    testing.expect_ok(server.write_response(second.stream_id, "second".as_bytes()));
+    pump_server(&mut server, &mut client, &mut scratch);
+    testing.expect(!client.has_message());
+
+    testing.expect_ok(server.end_response(first.stream_id));
+    testing.expect_ok(server.end_response(second.stream_id));
+    pump_server(&mut server, &mut client, &mut scratch);
+
+    var first_ok = false;
+    var second_ok = false;
+    var count: usize = 0;
+    while client.has_message() {
+        let response = testing.expect_some(client.take_response(global.Global {}).unwrap());
+        testing.expect_eq(response.status, 200);
+        if response.stream_id == first_id {
+            first_ok = same_bytes(vec_view(&response.body), "first");
+            count += 1;
+        } else if response.stream_id == second_id {
+            second_ok = same_bytes(vec_view(&response.body), "second");
+            count += 1;
+        }
+    }
+    testing.expect_eq(count, 2);
+    testing.expect(first_ok);
+    testing.expect(second_ok);
+    client.close();
+    server.close();
+}
+
+fn h2_stream_handler(server: &mut http2.Server, request: http2.Request<global.Global>) {
+    let stream_id = request.stream_id;
+    match server.begin_response(stream_id, 200, "text/plain") {
+        Ok(_) => {}
+        Err(_) => return,
+    }
+    match server.write_response(stream_id, "streamed".as_bytes()) {
+        Ok(_) => {}
+        Err(_) => return,
+    }
+    match server.write_response(stream_id, "-body".as_bytes()) {
+        Ok(_) => {}
+        Err(_) => return,
+    }
+    let _ = server.end_response(stream_id);
+}
+
+test "http2 server serve loop streams responses over tcp" {
+    var listening = net.TcpListener.bind("127.0.0.1".as_bytes(), 0).unwrap();
+    let port = listening.local_port();
+    let worker: thread.JoinHandle<void> = thread
+        .spawn() move {
+            var listener = listening;
+            var stream = listener.accept().unwrap();
+            let _ = server.serve(global.Global {}, &mut stream, h2_stream_handler);
+            stream.close();
+            listener.close();
+        }
+        .unwrap();
+
+    var stream = net.TcpStream.connect("127.0.0.1".as_bytes(), port).unwrap();
+    var client = http2.Client.new().unwrap();
+    let request_id = testing.expect_ok(
+        client.submit("GET", "http", "localhost", "/stream", "", "".as_bytes()),
+    );
+    var scratch = zero_buffer(512);
+    while true {
+        let count = testing.expect_ok(client.send_pending(scratch.as_slice_mut()));
+        if count == 0 {
+            break;
+        }
+        let chunk = unsafe { byte_view.from_parts(scratch.as_pointer(), count) };
+        testing.expect_ok(stream.write_all(chunk));
+    }
+    var received = false;
+    while !received {
+        let count = stream.read(scratch.as_slice_mut()).unwrap();
+        testing.expect(count > 0);
+        let chunk = unsafe { byte_view.from_parts(scratch.as_pointer(), count) };
+        testing.expect_ok(client.receive(chunk));
+        while client.has_message() {
+            let response = testing.expect_some(client.take_response(global.Global {}).unwrap());
+            let http2.Response {
+                stream_id: response_stream,
+                status: response_status,
+                headers: _,
+                body: response_body,
+            } = response;
+            testing.expect_eq(response_stream, request_id);
+            testing.expect_eq(response_status, 200);
+            expect_bytes(vec_view(&response_body), "streamed-body");
+            received = true;
+        }
+    }
+    client.close();
+    stream.close();
+    worker.join();
+}

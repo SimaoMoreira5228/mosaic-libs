@@ -1,0 +1,175 @@
+module tests.http_server_test;
+
+import http;
+import http.server;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.global;
+import std.net;
+import std.testing;
+import std.thread;
+
+fn zero_buffer(size: usize) -> vec.Vec<u8, global.Global> {
+    var buffer: vec.Vec<u8, global.Global> = vec.Vec.new_in(global.Global {});
+    var index: usize = 0;
+    while index < size {
+        buffer.try_push(0).unwrap();
+        index += 1;
+    }
+    return buffer;
+}
+
+fn contains_text(haystack: byte_view, needle: string_view) -> bool {
+    return haystack.find(needle.as_bytes()).is_some();
+}
+
+fn expect_bytes(actual: byte_view, expected: string_view) {
+    let other = expected.as_bytes();
+    testing.expect_eq(actual.len(), other.len());
+    var index: usize = 0;
+    while index < actual.len() {
+        testing.expect_eq(actual[index], other[index]);
+        index += 1;
+    }
+}
+
+fn read_all(stream: &mut net.TcpStream, allocator: global.Global) -> vec.Vec<u8, global.Global> {
+    var received: vec.Vec<u8, global.Global> = vec.Vec.new_in(allocator);
+    var scratch = zero_buffer(256);
+    while true {
+        let count = stream.read(scratch.as_slice_mut()).unwrap();
+        if count == 0 {
+            break;
+        }
+        let chunk = unsafe { byte_view.from_parts(scratch.as_pointer(), count) };
+        received.try_push_bytes(chunk).unwrap();
+    }
+    return received;
+}
+
+fn serve_streaming_connection(server: &mut server.Server) {
+    var connection = server.accept().unwrap();
+    let first = connection.read_request(global.Global {}).unwrap();
+    testing.expect_eq(first.header("host").unwrap().len(), 4);
+    var writer = connection.begin_response(global.Global {}, 200, "OK", "text/plain").unwrap();
+    writer.write("hello ".as_bytes()).unwrap();
+    writer.write("world".as_bytes()).unwrap();
+    var continuing = writer.finish().unwrap();
+    let second = continuing.read_request(global.Global {}).unwrap();
+    testing.expect_eq(second.header("connection").unwrap().len(), 5);
+    continuing.respond(global.Global {}, 200, "OK", "text/plain", "done".as_bytes()).unwrap();
+    continuing.close();
+}
+
+test "http server streams chunked responses and keeps connections alive" {
+    var listening = match server.listen("127.0.0.1".as_bytes(), 0) {
+        Ok(value) => value,
+        Err(_) => {
+            testing.expect(false);
+            unreachable();
+        }
+    };
+    let port = listening.local_port();
+    testing.expect(port > 0);
+    let worker: thread.JoinHandle<void> = thread
+        .spawn() move {
+            var owned = listening;
+            serve_streaming_connection(&mut owned);
+            owned.close();
+        }
+        .unwrap();
+
+    var stream = net.TcpStream.connect("127.0.0.1".as_bytes(), port).unwrap();
+    stream
+        .write_all(
+            "GET /stream HTTP/1.1\r\nHost: test\r\n\r\nGET /after HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".as_bytes(),
+        )
+        .unwrap();
+    let raw = read_all(&mut stream, global.Global {});
+    stream.close();
+    worker.join();
+
+    let view = unsafe { byte_view.from_parts(raw.as_pointer(), raw.len()) };
+    let head_end = testing.expect_some(view.find("\r\n\r\n".as_bytes()));
+    let head = view[0:head_end];
+    testing.expect(contains_text(head, "HTTP/1.1 200 OK"));
+    testing.expect(contains_text(head, "Transfer-Encoding: chunked"));
+    testing.expect(contains_text(head, "Connection: keep-alive"));
+    let body_start = head_end + 4;
+    let chunked_body = view[body_start:view.len()];
+    var decoded = zero_buffer(64);
+    let decoded_result = testing.expect_ok(
+        http.decode_chunked(chunked_body, decoded.as_slice_mut()),
+    );
+    testing.expect_eq(decoded_result.length, 11);
+    let decoded_view = unsafe {
+        byte_view.from_parts(decoded.as_pointer(), decoded_result.length)
+    };
+    expect_bytes(decoded_view, "hello world");
+
+    let rest = view[body_start + decoded_result.consumed:view.len()];
+    let second = testing.expect_ok(http.parse_response(rest));
+    testing.expect_eq(second.response.status, 200);
+    expect_bytes(second.response.body, "done");
+    testing.expect_eq(second.consumed, rest.len());
+}
+
+fn concurrent_handler(connection: server.Connection) {
+    var owned = connection;
+    let request = match owned.read_request(global.Global {}) {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    testing.expect(request.target.len() > 0);
+    let _ = owned.respond(global.Global {}, 200, "OK", "text/plain", "ok".as_bytes());
+}
+
+test "http server handles connections concurrently" {
+    var listening = match server.listen("127.0.0.1".as_bytes(), 0) {
+        Ok(value) => value,
+        Err(_) => {
+            testing.expect(false);
+            unreachable();
+        }
+    };
+    let port = listening.local_port();
+    let worker: thread.JoinHandle<void> = thread
+        .spawn() move {
+            var owned = listening;
+            let _ = owned.serve_n(2, concurrent_handler);
+            owned.close();
+        }
+        .unwrap();
+
+    var first = net.TcpStream.connect("127.0.0.1".as_bytes(), port).unwrap();
+    first.write_all("GET /first".as_bytes()).unwrap();
+    var second = net.TcpStream.connect("127.0.0.1".as_bytes(), port).unwrap();
+    second
+        .write_all(
+            "GET /second HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".as_bytes(),
+        )
+        .unwrap();
+    let second_raw = read_all(&mut second, global.Global {});
+    second.close();
+    let second_view = unsafe {
+        byte_view.from_parts(second_raw.as_pointer(), second_raw.len())
+    };
+    testing.expect(contains_text(second_view, "HTTP/1.1 200 OK"));
+    testing.expect(contains_text(second_view, "ok"));
+
+    first
+        .write_all(
+            " HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".as_bytes(),
+        )
+        .unwrap();
+    let first_raw = read_all(&mut first, global.Global {});
+    first.close();
+    let first_view = unsafe {
+        byte_view.from_parts(first_raw.as_pointer(), first_raw.len())
+    };
+    testing.expect(contains_text(first_view, "HTTP/1.1 200 OK"));
+    worker.join();
+}

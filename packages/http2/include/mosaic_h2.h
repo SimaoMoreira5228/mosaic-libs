@@ -24,6 +24,12 @@ int mosaic_h2_submit_response(mosaic_h2_session session, long long stream_id,
                               size_t content_type_length,
                               const unsigned char *body, size_t body_length);
 
+int mosaic_h2_begin_response(mosaic_h2_session session, long long stream_id,
+                             int status, const char *content_type,
+                             size_t content_type_length);
+int mosaic_h2_write_response(mosaic_h2_session session, long long stream_id,
+                             const unsigned char *data, size_t length);
+int mosaic_h2_end_response(mosaic_h2_session session, long long stream_id);
 int mosaic_h2_receive(mosaic_h2_session session, const unsigned char *data,
                       size_t length);
 long long mosaic_h2_send_pending(mosaic_h2_session session,

@@ -278,6 +278,52 @@ extend Server {
         return Ok();
     }
 
+    pub fn begin_response(
+        &mut self,
+        stream_id: i64,
+        status: u16,
+        content_type: string_view,
+    ) -> Result<void, Error> {
+        let code = unsafe {
+            native.mosaic_h2_begin_response(
+                self.handle,
+                stream_id as c_longlong,
+                status as c_int,
+                char_pointer(content_type.as_bytes()),
+                content_type.len() as native.size_t,
+            )
+        };
+        if code != 0 {
+            return Err(Error.SubmitFailed);
+        }
+        return Ok();
+    }
+
+    pub fn write_response(&mut self, stream_id: i64, data: byte_view) -> Result<void, Error> {
+        let code = unsafe {
+            native.mosaic_h2_write_response(
+                self.handle,
+                stream_id as c_longlong,
+                byte_pointer(data),
+                data.len() as native.size_t,
+            )
+        };
+        if code != 0 {
+            return Err(Error.SubmitFailed);
+        }
+        return Ok();
+    }
+
+    pub fn end_response(&mut self, stream_id: i64) -> Result<void, Error> {
+        let code = unsafe {
+            native.mosaic_h2_end_response(self.handle, stream_id as c_longlong)
+        };
+        if code != 0 {
+            return Err(Error.SubmitFailed);
+        }
+        return Ok();
+    }
+
     pub fn send_pending(&mut self, output: slice_mut<u8>) -> Result<usize, Error> {
         return send_pending_bytes(self.handle, output);
     }

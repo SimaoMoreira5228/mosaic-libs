@@ -7,6 +7,8 @@ import std.core.alloc;
 import std.core.bytes;
 import std.core.result;
 import std.core.str;
+import std.global;
+import std.thread;
 
 pub enum Error : Copy, Eq {
     ResolveFailed,
@@ -17,6 +19,7 @@ pub enum Error : Copy, Eq {
     InvalidRequest,
     SendFailed,
     OutOfMemory,
+    SpawnFailed,
 }
 
 pub type Descriptor = native.mosaic_http_fd;
@@ -27,6 +30,8 @@ pub struct Server {
 
 pub struct Connection {
     descriptor: Descriptor;
+    pending: vec.Vec<u8, global.Global>;
+    keep_alive: bool;
 }
 
 pub struct RequestData<A: alloc.Allocator + Copy> {
@@ -34,6 +39,11 @@ pub struct RequestData<A: alloc.Allocator + Copy> {
     pub target: vec.Vec<u8, A>;
     pub headers: vec.Vec<u8, A>;
     pub body: vec.Vec<u8, A>;
+}
+
+@linear
+pub struct ResponseWriter {
+    connection: Connection;
 }
 
 pub fn listen(host: byte_view, port: u16) -> Result<Server, Error> {
@@ -58,17 +68,89 @@ pub fn listen(host: byte_view, port: u16) -> Result<Server, Error> {
 }
 
 extend Server {
+    pub fn local_port(&self) -> u16 {
+        let port = unsafe { native.mosaic_http_local_port(self.descriptor) };
+        if port < 0 {
+            return 0;
+        }
+        return port as u16;
+    }
+
     pub fn accept(&mut self) -> Result<Connection, Error> {
         let client = unsafe { native.mosaic_http_tcp_accept(self.descriptor) };
         if client < 0 {
             return Err(Error.AcceptFailed);
         }
-        return Ok(Connection { descriptor: client });
+        return Ok(
+            Connection {
+                descriptor: client,
+                pending: vec.Vec.new_in(global.Global {}),
+                keep_alive: true,
+            },
+        );
+    }
+
+    pub fn drop(&mut self) {
+        if self.descriptor >= 0 {
+            unsafe { native.mosaic_http_close(self.descriptor); }
+            self.descriptor = -1;
+        }
     }
 
     pub fn close(self) {
-        let Server { descriptor } = self;
-        unsafe { native.mosaic_http_close(descriptor); }
+        var server = self;
+        server.drop();
+    }
+
+    fn dispatch(
+        &mut self,
+        connection: Connection,
+        handler: fn(Connection),
+    ) -> Result<void, Error> {
+        let spawned = thread.spawn() move { handler(connection); };
+        let handle = match spawned {
+            Ok(value) => value,
+            Err(_) => return Err(Error.SpawnFailed),
+        };
+        handle.detach();
+        return Ok();
+    }
+
+    pub fn serve_n(
+        &mut self,
+        connections: usize,
+        handler: fn(Connection),
+    ) -> Result<void, Error> {
+        var index: usize = 0;
+        while index < connections {
+            let connection = match self.accept() {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            match self.dispatch(connection, handler) {
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+            index += 1;
+        }
+        return Ok();
+    }
+
+    pub fn serve(
+        &mut self,
+        handler: fn(Connection),
+    ) -> Result<void, Error> {
+        while true {
+            let connection = match self.accept() {
+                Ok(value) => value,
+                Err(error) => return Err(error),
+            };
+            match self.dispatch(connection, handler) {
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Err(Error.AcceptFailed);
     }
 }
 
@@ -77,249 +159,211 @@ extend Connection {
         return self.descriptor;
     }
 
+    pub fn keep_alive(&self) -> bool {
+        return self.keep_alive;
+    }
+
+    pub fn drop(&mut self) {
+        if self.descriptor >= 0 {
+            unsafe { native.mosaic_http_close(self.descriptor); }
+            self.descriptor = -1;
+        }
+    }
+
     pub fn close(self) {
-        let Connection { descriptor } = self;
-        unsafe { native.mosaic_http_close(descriptor); }
+        var connection = self;
+        connection.drop();
+    }
+
+    pub fn should_close(&self) -> bool {
+        return !self.keep_alive;
+    }
+
+    fn consume_pending(&mut self, count: usize) {
+        if count >= self.pending.len() {
+            self.pending.clear();
+            return;
+        }
+        let remaining = self.pending.len() - count;
+        var index: usize = 0;
+        while index < remaining {
+            let value = match self.pending.get(count + index) {
+                Some(item) => *item,
+                None => 0,
+            };
+            let _ = self.pending.set(index, value);
+            index += 1;
+        }
+        self.pending.truncate(remaining);
+    }
+
+    fn send_all(&mut self, bytes: byte_view) -> Result<void, Error> {
+        var offset: usize = 0;
+        while offset < bytes.len() {
+            let remaining = bytes[offset:bytes.len()];
+            let sent = unsafe {
+                native.mosaic_http_send(
+                    self.descriptor,
+                    &remaining[0] as raw<u8>,
+                    remaining.len() as native.size_t,
+                )
+            };
+            if sent <= 0 {
+                return Err(Error.SendFailed);
+            }
+            offset += sent as usize;
+        }
+        return Ok();
     }
 
     pub fn read_request<A: alloc.Allocator + Copy>(
         &mut self,
         allocator: A,
     ) -> Result<RequestData<A>, Error> {
-        var received: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-        var scratch: u8[256] = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+        var scratch: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+        var fill: usize = 0;
+        while fill < 512 {
+            if scratch.try_push(0).is_err() {
+                return Err(Error.OutOfMemory);
+            }
+            fill += 1;
+        }
+        while true {
+            if self.pending.len() > 0 {
+                let parsed = {
+                    let snapshot = unsafe {
+                        byte_view.from_parts(self.pending.as_pointer(), self.pending.len())
+                    };
+                    match http.parse_request(snapshot) {
+                        Ok(value) => {
+                            let request = value.request;
+                            var method: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                            var target: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                            var headers: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                            var body: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                            if method.try_push_bytes(request.method).is_err()
+                                || target.try_push_bytes(request.target).is_err()
+                                || headers.try_push_bytes(request.headers).is_err()
+                                || body.try_push_bytes(request.body).is_err()
+                            {
+                                Err(Error.OutOfMemory)
+                            } else {
+                                Ok(
+                                    Some(
+                                        (
+                                            RequestData {
+                                                method: method,
+                                                target: target,
+                                                headers: headers,
+                                                body: body,
+                                            },
+                                            value.consumed,
+                                            request.keeps_alive(),
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                        Err(http.Error.Incomplete) => Ok(None),
+                        Err(_) => Err(Error.InvalidRequest),
+                    }
+                };
+                match parsed {
+                    Ok(Some(value)) => {
+                        let (request, consumed, keep_alive) = value;
+                        self.keep_alive = keep_alive;
+                        self.consume_pending(consumed);
+                        return Ok(request);
+                    }
+                    Ok(None) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            let count = unsafe {
+                native.mosaic_http_recv(
+                    self.descriptor,
+                    scratch.as_pointer(),
+                    512 as native.size_t,
+                )
+            };
+            if count < 0 {
+                return Err(Error.ReadFailed);
+            }
+            if count == 0 {
+                return Err(Error.InvalidRequest);
+            }
+            let chunk = unsafe {
+                byte_view.from_parts(scratch.as_pointer(), count as usize)
+            };
+            if self.pending.try_push_bytes(chunk).is_err() {
+                return Err(Error.OutOfMemory);
+            }
+        }
+        return Err(Error.InvalidRequest);
+    }
+
+    pub fn respond<A: alloc.Allocator + Copy>(
+        &mut self,
+        allocator: A,
+        status: u16,
+        reason: string_view,
+        content_type: string_view,
+        body: byte_view,
+    ) -> Result<void, Error> {
+        var encoded = match http.encode_response_head(
+            allocator,
+            status,
+            reason,
+            content_type,
+            Some(body.len()),
+            false,
+            self.keep_alive,
+        ) {
+            Ok(value) => value,
+            Err(_) => return Err(Error.OutOfMemory),
+        };
+        if encoded.try_push_bytes(body).is_err() {
+            return Err(Error.OutOfMemory);
+        }
+        let bytes = unsafe { byte_view.from_parts(encoded.as_pointer(), encoded.len()) };
+        return self.send_all(bytes);
+    }
+
+    pub fn begin_response<A: alloc.Allocator + Copy>(
+        self,
+        allocator: A,
+        status: u16,
+        reason: string_view,
+        content_type: string_view,
+    ) -> Result<ResponseWriter, Error> {
+        var connection = self;
+        let encoded = match http.encode_response_head(
+            allocator,
+            status,
+            reason,
+            content_type,
+            None,
+            true,
+            connection.keep_alive,
+        ) {
+            Ok(value) => value,
+            Err(_) => return Err(Error.OutOfMemory),
+        };
+        let head = unsafe { byte_view.from_parts(encoded.as_pointer(), encoded.len()) };
+        match connection.send_all(head) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        return Ok(ResponseWriter { connection: connection });
+    }
+}
+
+extend ResponseWriter {
+    pub fn write(&mut self, bytes: byte_view) -> Result<usize, Error> {
+        if bytes.len() == 0 {
+            return Ok(0);
+        }
+        var header: u8[24] = [
             0,
             0,
             0,
@@ -345,94 +389,50 @@ extend Connection {
             0,
             0,
         ];
-        while true {
-            let count = unsafe {
-                native.mosaic_http_recv(
-                    self.descriptor,
-                    &raw mut scratch[0] as raw<u8>,
-                    512 as native.size_t,
-                )
-            };
-            if count < 0 {
-                return Err(Error.ReadFailed);
+        let header_length = {
+            let sink = &mut header;
+            match http.encode_chunk_header(bytes.len(), sink[:]) {
+                Some(value) => value,
+                None => return Err(Error.SendFailed),
             }
-            if count == 0 {
-                return Err(Error.InvalidRequest);
-            }
-            let chunk = unsafe {
-                byte_view.from_parts(&raw mut scratch[0] as raw<u8>, count as usize)
-            };
-            if received.try_push_bytes(chunk).is_err() {
-                return Err(Error.OutOfMemory);
-            }
-            let snapshot = unsafe {
-                byte_view.from_parts(received.as_pointer(), received.len())
-            };
-            match http.parse_request(snapshot) {
-                Ok(parsed) => {
-                    let request = parsed.request;
-                    var method: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-                    var target: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-                    var headers: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-                    var body: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
-                    if method.try_push_bytes(request.method).is_err()
-                        || target.try_push_bytes(request.target).is_err()
-                        || headers.try_push_bytes(request.headers).is_err()
-                        || body.try_push_bytes(request.body).is_err()
-                    {
-                        return Err(Error.OutOfMemory);
-                    }
-                    return Ok(
-                        RequestData {
-                            method: method,
-                            target: target,
-                            headers: headers,
-                            body: body,
-                        },
-                    );
-                }
-                Err(http.Error.Incomplete) => continue,
-                Err(_) => return Err(Error.InvalidRequest),
-            }
+        };
+        let header_view = unsafe {
+            byte_view.from_parts(&header[0] as raw<u8>, header_length)
+        };
+        match self.connection.send_all(header_view) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
         }
-        return Err(Error.InvalidRequest);
+        match self.connection.send_all(bytes) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        match self.connection.send_all("\r\n".as_bytes()) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        return Ok(bytes.len());
     }
 
-    pub fn respond<A: alloc.Allocator + Copy>(
-        &mut self,
-        allocator: A,
-        status: u16,
-        reason: string_view,
-        content_type: string_view,
-        body: byte_view,
-    ) -> Result<void, Error> {
-        let encoded = match http.encode_response(
-            allocator,
-            status,
-            reason,
-            content_type,
-            body,
-        ) {
-            Ok(value) => value,
-            Err(_) => return Err(Error.OutOfMemory),
-        };
-        let bytes = unsafe { byte_view.from_parts(encoded.as_pointer(), encoded.len()) };
-        var offset: usize = 0;
-        while offset < bytes.len() {
-            let remaining = bytes[offset:bytes.len()];
-            let sent = unsafe {
-                native.mosaic_http_send(
-                    self.descriptor,
-                    &remaining[0] as raw<u8>,
-                    remaining.len() as native.size_t,
-                )
-            };
-            if sent <= 0 {
-                return Err(Error.SendFailed);
-            }
-            offset += sent as usize;
+    pub fn write_all(&mut self, bytes: byte_view) -> Result<void, Error> {
+        match self.write(bytes) {
+            Ok(_) => return Ok(),
+            Err(error) => return Err(error),
         }
-        return Ok();
+    }
+
+    pub fn finish(self) -> Result<Connection, Error> {
+        let ResponseWriter { connection } = self;
+        var owned = connection;
+        match owned.send_all(http.CHUNK_END.as_bytes()) {
+            Ok(_) => return Ok(owned),
+            Err(error) => return Err(error),
+        }
+    }
+
+    pub fn abandon(self) -> Connection {
+        let ResponseWriter { connection } = self;
+        return connection;
     }
 }
 
