@@ -1,0 +1,331 @@
+module glob;
+
+import std.core.option;
+import std.core.str;
+import std.path as path_util;
+
+pub enum Decision : Copy, Eq {
+    None,
+    Ignore,
+    Allow,
+}
+
+struct Segment : Copy {
+    start: usize;
+    end: usize;
+    next: usize;
+}
+
+fn next_segment(text: string_view, position: usize) -> Option<Segment> {
+    var index = position;
+    while index < text.len() && path_util.is_separator(text[index]) {
+        index += 1;
+    }
+    if index >= text.len() {
+        return None;
+    }
+    let start = index;
+    while index < text.len() && !path_util.is_separator(text[index]) {
+        index += 1;
+    }
+    return Some(Segment { start: start, end: index, next: index });
+}
+
+fn class_end(pattern: string_view, start: usize) -> Option<usize> {
+    var index = start + 1;
+    if index < pattern.len() && (pattern[index] == 33 || pattern[index] == 94) {
+        index += 1;
+    }
+    if index < pattern.len() && pattern[index] == 93 {
+        index += 1;
+    }
+    while index < pattern.len() {
+        if pattern[index] == 93 {
+            return Some(index);
+        }
+        index += 1;
+    }
+    return None;
+}
+
+fn class_contains(pattern: string_view, start: usize, end: usize, byte: u8) -> bool {
+    var index = start + 1;
+    var negated = false;
+    if index < end && (pattern[index] == 33 || pattern[index] == 94) {
+        negated = true;
+        index += 1;
+    }
+    var found = false;
+    if index < end && pattern[index] == 93 {
+        if byte == 93 {
+            found = true;
+        }
+        index += 1;
+    }
+    while index < end {
+        let low = pattern[index];
+        if index + 2 < end && pattern[index + 1] == 45 {
+            let high = pattern[index + 2];
+            if byte >= low && byte <= high {
+                found = true;
+            }
+            index += 3;
+            continue;
+        }
+        if byte == low {
+            found = true;
+        }
+        index += 1;
+    }
+    if negated {
+        return !found;
+    }
+    return found;
+}
+
+pub fn match_segment(pattern: string_view, name: string_view) -> bool {
+    var pattern_index: usize = 0;
+    var name_index: usize = 0;
+    var has_star = false;
+    var star_pattern: usize = 0;
+    var star_name: usize = 0;
+    while name_index < name.len() {
+        if pattern_index < pattern.len() {
+            let token = pattern[pattern_index];
+            if token == 42 {
+                has_star = true;
+                star_pattern = pattern_index;
+                star_name = name_index;
+                pattern_index += 1;
+                continue;
+            }
+            if token == 63 {
+                pattern_index += 1;
+                name_index += 1;
+                continue;
+            }
+            if token == 91 {
+                let closing = match class_end(pattern, pattern_index) {
+                    Some(value) => value,
+                    None => 0,
+                };
+                if closing != 0 {
+                    if class_contains(pattern, pattern_index, closing, name[name_index]) {
+                        pattern_index = closing + 1;
+                        name_index += 1;
+                        continue;
+                    }
+                } else if name[name_index] == 91 {
+                    pattern_index += 1;
+                    name_index += 1;
+                    continue;
+                }
+            } else if token == name[name_index] {
+                pattern_index += 1;
+                name_index += 1;
+                continue;
+            }
+        }
+        if has_star {
+            pattern_index = star_pattern + 1;
+            star_name += 1;
+            name_index = star_name;
+            continue;
+        }
+        return false;
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == 42 {
+        pattern_index += 1;
+    }
+    return pattern_index == pattern.len();
+}
+
+fn is_double_star(pattern: string_view, segment: Segment) -> bool {
+    return segment.end - segment.start == 2
+        && pattern[segment.start] == 42
+        && pattern[segment.start + 1] == 42;
+}
+
+fn match_segments(
+    pattern: string_view,
+    pattern_position: usize,
+    subject: string_view,
+    subject_position: usize,
+) -> bool {
+    let pattern_segment = match next_segment(pattern, pattern_position) {
+        Some(value) => value,
+        None => return next_segment(subject, subject_position).is_none(),
+    };
+    if is_double_star(pattern, pattern_segment) {
+        let following = next_segment(pattern, pattern_segment.next);
+        let subject_segment = next_segment(subject, subject_position);
+        match following {
+            None => return subject_segment.is_some(),
+            Some(_) => {}
+        }
+        if match_segments(pattern, pattern_segment.next, subject, subject_position) {
+            return true;
+        }
+        let consumed = match subject_segment {
+            Some(value) => value,
+            None => return false,
+        };
+        return match_segments(pattern, pattern_position, subject, consumed.next);
+    }
+    let subject_segment = match next_segment(subject, subject_position) {
+        Some(value) => value,
+        None => return false,
+    };
+    if !match_segment(
+        pattern[pattern_segment.start:pattern_segment.end],
+        subject[subject_segment.start:subject_segment.end],
+    ) {
+        return false;
+    }
+    return match_segments(pattern, pattern_segment.next, subject, subject_segment.next);
+}
+
+pub fn matches(pattern: string_view, subject: string_view) -> bool {
+    return match_segments(pattern, 0, subject, 0);
+}
+
+fn trim_line(line: string_view) -> usize {
+    var end = line.len();
+    if end > 0 && line[end - 1] == 13 {
+        end -= 1;
+    }
+    while end > 0 && line[end - 1] == 32 {
+        end -= 1;
+    }
+    return end;
+}
+
+fn contains_slash(text: string_view) -> bool {
+    var index: usize = 0;
+    while index < text.len() {
+        if text[index] == 47 {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}
+
+fn contains_separator(text: string_view) -> bool {
+    var index: usize = 0;
+    while index < text.len() {
+        if path_util.is_separator(text[index]) {
+            return true;
+        }
+        index += 1;
+    }
+    return false;
+}
+
+fn match_rule_pattern(pattern: string_view, anchored: bool, subject: string_view) -> bool {
+    if contains_slash(pattern) {
+        return matches(pattern, subject);
+    }
+    if anchored {
+        return !contains_separator(subject) && match_segment(pattern, subject);
+    }
+    let name = match path_util.file_name(subject) {
+        Some(value) => value,
+        None => return false,
+    };
+    return match_segment(pattern, name);
+}
+
+pub fn rule_matches(line: string_view, subject: string_view, is_directory: bool) -> Decision {
+    let end = trim_line(line);
+    if end == 0 {
+        return Decision.None;
+    }
+    var start: usize = 0;
+    if line[0] == 35 {
+        return Decision.None;
+    }
+    var negated = false;
+    if line[0] == 33 {
+        negated = true;
+        start = 1;
+    } else if line[0] == 92 && end > 1 && (line[1] == 35 || line[1] == 33) {
+        start = 1;
+    }
+    if start >= end {
+        return Decision.None;
+    }
+    var directory_only = false;
+    var pattern_end = end;
+    if line[pattern_end - 1] == 47 {
+        directory_only = true;
+        pattern_end -= 1;
+        while pattern_end > start && line[pattern_end - 1] == 47 {
+            pattern_end -= 1;
+        }
+    }
+    if pattern_end <= start {
+        return Decision.None;
+    }
+    var anchored = false;
+    if line[start] == 47 {
+        anchored = true;
+        start += 1;
+        while start < pattern_end && line[start] == 47 {
+            start += 1;
+        }
+    }
+    if start >= pattern_end {
+        return Decision.None;
+    }
+    let pattern = line[start:pattern_end];
+    var matched = false;
+    if directory_only && !is_directory {
+        var index: usize = 0;
+        while index < subject.len() {
+            if path_util.is_separator(subject[index]) && index > 0 {
+                let ancestor = subject[:index];
+                if match_rule_pattern(pattern, anchored, ancestor) {
+                    matched = true;
+                    break;
+                }
+            }
+            index += 1;
+        }
+    } else {
+        matched = match_rule_pattern(pattern, anchored, subject);
+    }
+    if !matched {
+        return Decision.None;
+    }
+    if negated {
+        return Decision.Allow;
+    }
+    return Decision.Ignore;
+}
+
+pub fn is_ignored(
+    rules: string_view,
+    subject: string_view,
+    is_directory: bool,
+) -> bool {
+    var ignored = false;
+    var start: usize = 0;
+    var index: usize = 0;
+    while index <= rules.len() {
+        if index == rules.len() || rules[index] == 10 {
+            let line = rules[start:index];
+            match rule_matches(line, subject, is_directory) {
+                Decision.Ignore => ignored = true,
+                Decision.Allow => ignored = false,
+                Decision.None => {}
+            }
+            start = index + 1;
+            if index == rules.len() {
+                break;
+            }
+        }
+        index += 1;
+    }
+    return ignored;
+}

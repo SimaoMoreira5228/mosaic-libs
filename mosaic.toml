@@ -15,3 +15,4 @@ http2 = { path = "packages/http2" }
 https = { path = "packages/https" }
 sqlite = { path = "packages/sqlite" }
 zstd = { path = "packages/zstd" }
+glob = { path = "packages/glob" }

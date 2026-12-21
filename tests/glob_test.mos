@@ -1,0 +1,53 @@
+module tests.glob_test;
+
+import glob;
+import std.testing;
+
+test "glob matches segments, classes and double star" {
+    testing.expect(glob.matches("*.txt", "notes.txt"));
+    testing.expect(!glob.matches("*.txt", "src/notes.txt"));
+    testing.expect(glob.matches("src/*.txt", "src/notes.txt"));
+    testing.expect(!glob.matches("src/*.txt", "src/deep/notes.txt"));
+    testing.expect(glob.matches("**/*.txt", "notes.txt"));
+    testing.expect(glob.matches("**/*.txt", "src/deep/notes.txt"));
+    testing.expect(glob.matches("src/**/*.txt", "src/notes.txt"));
+    testing.expect(glob.matches("src/**/*.txt", "src/deep/notes.txt"));
+    testing.expect(glob.matches("src/**", "src/main.mos"));
+    testing.expect(!glob.matches("src/**", "src"));
+    testing.expect(glob.matches("a?c", "abc"));
+    testing.expect(!glob.matches("a?c", "ac"));
+    testing.expect(glob.matches("file[0-9].txt", "file7.txt"));
+    testing.expect(!glob.matches("file[0-9].txt", "filex.txt"));
+    testing.expect(glob.matches("[!a-c]x", "dx"));
+    testing.expect(!glob.matches("[!a-c]x", "bx"));
+    testing.expect(glob.matches("star*.mos", "star.mos"));
+    testing.expect(glob.matches("a*b*c", "axxbyyc"));
+    testing.expect(!glob.matches("a*b*c", "axxbyy"));
+    testing.expect(glob.matches("literal[", "literal["));
+    testing.expect(glob.matches("a//b", "a/b"));
+}
+
+test "ignore rules follow basename, anchoring, directories and negation" {
+    let rules = "# comment\n\n*.log\n!important.log\nbuild/\n/root.txt\ndocs/*.md\n**/temp\r\ncache/**\n";
+    testing.expect(glob.is_ignored(rules, "app.log", false));
+    testing.expect(!glob.is_ignored(rules, "important.log", false));
+    testing.expect(!glob.is_ignored(rules, "logs/important.log", false));
+    testing.expect(glob.is_ignored(rules, "sub/app.log", false));
+    testing.expect(glob.is_ignored(rules, "build", true));
+    testing.expect(!glob.is_ignored(rules, "build", false));
+    testing.expect(glob.is_ignored(rules, "sub/build", true));
+    testing.expect(glob.is_ignored(rules, "root.txt", false));
+    testing.expect(!glob.is_ignored(rules, "sub/root.txt", false));
+    testing.expect(glob.is_ignored(rules, "docs/guide.md", false));
+    testing.expect(!glob.is_ignored(rules, "docs/deep/guide.md", false));
+    testing.expect(glob.is_ignored(rules, "temp", true));
+    testing.expect(glob.is_ignored(rules, "a/temp", true));
+    testing.expect(!glob.is_ignored(rules, "cache", true));
+    testing.expect(glob.is_ignored(rules, "cache/item", false));
+    testing.expect(!glob.is_ignored("output/\n!output/keep.txt\n", "output/keep.txt", false));
+    testing.expect(glob.rule_matches("*.log", "a/app.log", false) == glob.Decision.Ignore);
+    testing.expect(glob.rule_matches("!*.log", "app.log", false) == glob.Decision.Allow);
+    testing.expect(glob.rule_matches("build/", "build", false) == glob.Decision.None);
+    testing.expect(glob.rule_matches("\\#hash", "#hash", false) == glob.Decision.Ignore);
+    testing.expect(glob.rule_matches("#hash", "#hash", false) == glob.Decision.None);
+}
