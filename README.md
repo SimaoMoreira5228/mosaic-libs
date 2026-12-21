@@ -19,6 +19,7 @@ all packages.
 | `sqlite` | Linear SQLite database/statement bindings with prepared statements and transactions | SQLite (`sqlite3.h`, `-lsqlite3`) |
 | `zstd` | Zstandard one-shot compression and decompression | zstd (`zstd.h`, `-lzstd`) |
 | `glob` | Path glob matching plus gitignore-style rule and rule-list matching | none |
+| `walk` | Recursive directory walker applying `glob` ignore rules with a visitor callback | none |
 
 `blake3` wraps the real BLAKE3 implementation, `sodium` binds libsodium's
 public C API directly, and `tls` binds GnuTLS directly; none of them implements

@@ -16,3 +16,4 @@ https = { path = "packages/https" }
 sqlite = { path = "packages/sqlite" }
 zstd = { path = "packages/zstd" }
 glob = { path = "packages/glob" }
+walk = { path = "packages/walk" }

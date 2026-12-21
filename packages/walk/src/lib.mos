@@ -1,0 +1,230 @@
+module walk;
+
+import glob;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import std.fs;
+import std.path as path_util;
+
+pub enum WalkError : Copy, Eq {
+    Io,
+    OutOfMemory,
+    InvalidPath,
+}
+
+pub struct Entry : Copy {
+    pub path: string_view;
+    pub kind: fs.FileKind;
+}
+
+pub struct Stats : Copy {
+    pub files: usize;
+    pub directories: usize;
+    pub ignored: usize;
+}
+
+fn append_bytes<A: alloc.Allocator>(
+    buffer: &mut vec.Vec<u8, A>,
+    bytes: byte_view,
+) -> Result<void, WalkError> {
+    match buffer.try_push_bytes(bytes) {
+        Ok(_) => return Ok(),
+        Err(_) => return Err(WalkError.OutOfMemory),
+    }
+}
+
+fn append_text<A: alloc.Allocator>(
+    buffer: &mut vec.Vec<u8, A>,
+    text: string_view,
+) -> Result<void, WalkError> {
+    return append_bytes(buffer, text.as_bytes());
+}
+
+fn push_byte<A: alloc.Allocator>(
+    buffer: &mut vec.Vec<u8, A>,
+    value: u8,
+) -> Result<void, WalkError> {
+    match buffer.try_push(value) {
+        Ok(_) => return Ok(),
+        Err(_) => return Err(WalkError.OutOfMemory),
+    }
+}
+
+fn view_of<A: alloc.Allocator>(buffer: &vec.Vec<u8, A>) -> string_view {
+    return unsafe { string_view.from_parts(buffer.as_pointer(), buffer.len()) };
+}
+
+fn bytes_of<A: alloc.Allocator>(buffer: &vec.Vec<u8, A>) -> byte_view {
+    return unsafe { byte_view.from_parts(buffer.as_pointer(), buffer.len()) };
+}
+
+fn c_path_of<A: alloc.Allocator>(buffer: &vec.Vec<u8, A>) -> c_string_view {
+    return unsafe { c_string_view.from_raw(buffer.as_pointer() as raw<c_char>) };
+}
+
+fn append_relative<A: alloc.Allocator>(
+    relative: &mut vec.Vec<u8, A>,
+    name: string_view,
+) -> Result<void, WalkError> {
+    if relative.len() > 0 {
+        match push_byte(relative, 47) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    return append_text(relative, name);
+}
+
+fn clone_bytes<A: alloc.Allocator + Copy>(
+    source: &vec.Vec<u8, A>,
+    allocator: A,
+) -> Result<vec.Vec<u8, A>, WalkError> {
+    var copy: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    match append_bytes(&mut copy, bytes_of(source)) {
+        Ok(_) => return Ok(copy),
+        Err(error) => return Err(error),
+    }
+}
+
+pub fn walk<A: alloc.Allocator + Copy, F: Fn(&Entry) -> bool>(
+    root: string_view,
+    rules: string_view,
+    allocator: A,
+    visit: F,
+) -> Result<Stats, WalkError> {
+    if root.len() == 0 {
+        return Err(WalkError.InvalidPath);
+    }
+    var path: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var relative: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var names: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var stack: vec.Vec<vec.Vec<u8, A>, A> = vec.Vec.new_in(allocator);
+
+    var fill: usize = 0;
+    while fill < 1024 {
+        match push_byte(&mut names, 0) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        fill += 1;
+    }
+    let empty: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    match stack.try_push(empty) {
+        Ok(_) => {}
+        Err(_) => return Err(WalkError.OutOfMemory),
+    }
+
+    var stats = Stats { files: 0, directories: 0, ignored: 0 };
+    while true {
+        let current = match stack.pop() {
+            Some(value) => value,
+            None => break,
+        };
+
+        path.clear();
+        match append_text(&mut path, root) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        if current.len() > 0 {
+            if path.len() > 0 {
+                let last = match path.get(path.len() - 1) {
+                    Some(value) => *value,
+                    None => return Err(WalkError.InvalidPath),
+                };
+                if !path_util.is_separator(last) {
+                    match push_byte(&mut path, 47) {
+                        Ok(_) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            match append_bytes(&mut path, bytes_of(&current)) {
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        match push_byte(&mut path, 0) {
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+
+        var directory = match fs.open_directory(c_path_of(&path)) {
+            Ok(value) => value,
+            Err(_) => return Err(WalkError.Io),
+        };
+        relative.clear();
+        match append_bytes(&mut relative, bytes_of(&current)) {
+            Ok(_) => {}
+            Err(error) => {
+                let _ = directory.close();
+                return Err(error);
+            }
+        }
+
+        while true {
+            let next = match directory.next(names.as_slice_mut()) {
+                Ok(value) => value,
+                Err(_) => {
+                    let _ = directory.close();
+                    return Err(WalkError.Io);
+                }
+            };
+            let entry = match next {
+                Some(value) => value,
+                None => break,
+            };
+            let name = unsafe { string_view.from_parts(names.as_pointer(), entry.name_length) };
+            let saved_relative = relative.len();
+            match append_relative(&mut relative, name) {
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = directory.close();
+                    return Err(error);
+                }
+            }
+            let relative_view = view_of(&relative);
+            let is_directory = entry.kind == fs.FileKind.Directory;
+            if glob.is_ignored(rules, relative_view, is_directory) {
+                stats.ignored += 1;
+                relative.truncate(saved_relative);
+                continue;
+            }
+            if is_directory {
+                stats.directories += 1;
+            } else {
+                stats.files += 1;
+            }
+            let item = Entry { path: relative_view, kind: entry.kind };
+            if !visit(&item) {
+                let _ = directory.close();
+                return Ok(stats);
+            }
+            if is_directory {
+                let child = match clone_bytes(&relative, allocator) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = directory.close();
+                        return Err(error);
+                    }
+                };
+                match stack.try_push(child) {
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = directory.close();
+                        return Err(WalkError.OutOfMemory);
+                    }
+                }
+            }
+            relative.truncate(saved_relative);
+        }
+        match directory.close() {
+            Ok(_) => {}
+            Err(_) => return Err(WalkError.Io),
+        }
+    }
+    return Ok(stats);
+}

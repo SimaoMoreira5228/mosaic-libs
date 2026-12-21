@@ -1,0 +1,335 @@
+module tests.walk_test;
+
+import std.core.result;
+import std.core.str;
+import std.fs;
+import std.global;
+import std.testing;
+import walk;
+
+const ZERO_128: u8[128] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
+
+const RULES: string_view = "*.tmp\n!keep.tmp\ngenerated/\n";
+
+fn same_text(left: string_view, right: string_view) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    var index: usize = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn join_path(base: slice<u8>, name: string_view, out: slice_mut<u8>) -> usize {
+    let other = name.as_bytes();
+    var index: usize = 0;
+    while index < base.len() {
+        out[index] = base[index];
+        index += 1;
+    }
+    out[index] = 47;
+    index += 1;
+    var offset: usize = 0;
+    while offset < other.len() {
+        out[index] = other[offset];
+        index += 1;
+        offset += 1;
+    }
+    out[index] = 0;
+    return index;
+}
+
+fn create_marker(path: c_string_view) {
+    var file = fs.File.create(path).unwrap();
+    let data = [65u8];
+    testing.expect_eq(testing.expect_ok(file.write(data[:])), 1);
+    testing.expect_ok(file.close());
+}
+
+test "walk applies ignore rules and stops" {
+    var root_buffer = ZERO_128;
+    var root_length: usize = 0;
+    {
+        let sink = &mut root_buffer;
+        root_length = testing.expect_ok(fs.temporary_directory("mosaic-walk-", sink[:]));
+    };
+    let root_path = unsafe {
+        c_string_view.from_raw(&mut root_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var root_view = unsafe {
+        string_view.from_parts(&root_buffer[0] as raw<u8>, root_length)
+    };
+
+    var src_buffer = ZERO_128;
+    {
+        let sink = &mut src_buffer;
+        join_path(root_buffer[:root_length], "src", sink[:]);
+    }
+    let src_path = unsafe {
+        c_string_view.from_raw(&mut src_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var generated_buffer = ZERO_128;
+    {
+        let sink = &mut generated_buffer;
+        join_path(root_buffer[:root_length], "src/generated", sink[:]);
+    }
+    let generated_path = unsafe {
+        c_string_view.from_raw(&mut generated_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var docs_buffer = ZERO_128;
+    {
+        let sink = &mut docs_buffer;
+        join_path(root_buffer[:root_length], "docs", sink[:]);
+    }
+    let docs_path = unsafe {
+        c_string_view.from_raw(&mut docs_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    testing.expect_ok(fs.create_directory(src_path));
+    testing.expect_ok(fs.create_directory(generated_path));
+    testing.expect_ok(fs.create_directory(docs_path));
+
+    var main_buffer = ZERO_128;
+    {
+        let sink = &mut main_buffer;
+        join_path(root_buffer[:root_length], "src/main.mos", sink[:]);
+    }
+    let main_path = unsafe {
+        c_string_view.from_raw(&mut main_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var temp_buffer = ZERO_128;
+    {
+        let sink = &mut temp_buffer;
+        join_path(root_buffer[:root_length], "src/temp.tmp", sink[:]);
+    }
+    let temp_path = unsafe {
+        c_string_view.from_raw(&mut temp_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var keep_buffer = ZERO_128;
+    {
+        let sink = &mut keep_buffer;
+        join_path(root_buffer[:root_length], "src/keep.tmp", sink[:]);
+    }
+    let keep_path = unsafe {
+        c_string_view.from_raw(&mut keep_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var out_buffer = ZERO_128;
+    {
+        let sink = &mut out_buffer;
+        join_path(root_buffer[:root_length], "src/generated/out.mos", sink[:]);
+    }
+    let out_path = unsafe {
+        c_string_view.from_raw(&mut out_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    var readme_buffer = ZERO_128;
+    {
+        let sink = &mut readme_buffer;
+        join_path(root_buffer[:root_length], "docs/readme.md", sink[:]);
+    }
+    let readme_path = unsafe {
+        c_string_view.from_raw(&mut readme_buffer[0] as raw<u8> as raw<c_char>)
+    };
+    create_marker(main_path);
+    create_marker(temp_path);
+    create_marker(keep_path);
+    create_marker(out_path);
+    create_marker(readme_path);
+
+    var visited: usize = 0;
+    var saw_main = false;
+    var saw_keep = false;
+    var saw_readme = false;
+    var saw_src = false;
+    var saw_docs = false;
+    var saw_ignored = false;
+    let stats = testing.expect_ok(
+        walk.walk(root_view, RULES, global.Global {}) {
+            visited += 1;
+            if same_text(it.path, "src/main.mos") && it.kind == fs.FileKind.File {
+                saw_main = true;
+            }
+            if same_text(it.path, "src/keep.tmp") {
+                saw_keep = true;
+            }
+            if same_text(it.path, "docs/readme.md") {
+                saw_readme = true;
+            }
+            if same_text(it.path, "src") && it.kind == fs.FileKind.Directory {
+                saw_src = true;
+            }
+            if same_text(it.path, "docs") {
+                saw_docs = true;
+            }
+            if same_text(it.path, "src/temp.tmp")
+                || same_text(it.path, "src/generated")
+                || same_text(it.path, "src/generated/out.mos")
+            {
+                saw_ignored = true;
+            }
+            true
+        },
+    );
+    testing.expect_eq(stats.files, 3);
+    testing.expect_eq(stats.directories, 2);
+    testing.expect_eq(stats.ignored, 2);
+    testing.expect_eq(visited, 5);
+    testing.expect(saw_main);
+    testing.expect(saw_keep);
+    testing.expect(saw_readme);
+    testing.expect(saw_src);
+    testing.expect(saw_docs);
+    testing.expect(!saw_ignored);
+
+    var stops: usize = 0;
+    let cancelled = testing.expect_ok(
+        walk.walk(root_view, RULES, global.Global {}) {
+            stops += 1;
+            false
+        },
+    );
+    testing.expect_eq(stops, 1);
+    testing.expect_eq(cancelled.files + cancelled.directories, 1);
+
+    testing.expect_ok(fs.remove(main_path));
+    testing.expect_ok(fs.remove(temp_path));
+    testing.expect_ok(fs.remove(keep_path));
+    testing.expect_ok(fs.remove(out_path));
+    testing.expect_ok(fs.remove(readme_path));
+    testing.expect_ok(fs.remove(generated_path));
+    testing.expect_ok(fs.remove(src_path));
+    testing.expect_ok(fs.remove(docs_path));
+    testing.expect_ok(fs.remove(root_path));
+}
