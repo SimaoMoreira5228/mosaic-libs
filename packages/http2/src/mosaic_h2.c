@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
 #include "h2_internal.h"
 
@@ -553,8 +554,7 @@ int mosaic_h2_receive(mosaic_h2_session handle, const unsigned char *data,
   if (session == NULL) {
     return NGHTTP2_ERR_INVALID_ARGUMENT;
   }
-  nghttp2_ssize processed =
-      nghttp2_session_mem_recv2(session->native, data, length);
+  ssize_t processed = nghttp2_session_mem_recv(session->native, data, length);
   if (processed < 0) {
     return (int)processed;
   }
@@ -570,7 +570,7 @@ long long mosaic_h2_send_pending(mosaic_h2_session handle,
   if (session->output == NULL ||
       session->output_offset >= session->output_length) {
     const uint8_t *next = NULL;
-    nghttp2_ssize length = nghttp2_session_mem_send2(session->native, &next);
+    ssize_t length = nghttp2_session_mem_send(session->native, &next);
     if (length < 0) {
       return (long long)length;
     }
