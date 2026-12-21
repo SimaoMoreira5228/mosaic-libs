@@ -1,0 +1,11 @@
+[package]
+name = "tls"
+version = "0.1.0"
+sources = ["src"]
+
+[c.native]
+headers = ["gnutls/gnutls.h"]
+link_flags = ["-lgnutls"]
+
+[c.cstring]
+headers = ["string.h"]

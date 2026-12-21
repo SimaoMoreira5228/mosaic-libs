@@ -1,0 +1,57 @@
+module tests.toml_test;
+
+import std.alloc.bump;
+import std.alloc.tracking;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+import std.testing;
+import toml;
+import toml.parser;
+import toml.writer;
+
+const SAMPLE: string_view = "# config\nname = \"mosaic\"\nliteral = 'raw text'\nenabled = true\nport = 8080\nvalues = [1, 2, 3,]\n[server]\nhost = \"127.0.0.1\"\nnested.value = -7\n";
+
+test "toml parses document and writes it" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 6144));
+    {
+        let allocator = tracking.share(&tracker);
+        let document = testing.expect_ok(parser.parse(SAMPLE, allocator));
+        testing.expect_eq(document.get("name").unwrap().as_str().unwrap(), "mosaic");
+        testing.expect_eq(document.get("literal").unwrap().as_str().unwrap(), "raw text");
+        testing.expect(document.get("enabled").unwrap().as_bool().unwrap());
+        testing.expect_eq(document.get("port").unwrap().as_i64().unwrap(), 8080);
+        let values = document.get("values").unwrap();
+        testing.expect_eq(values.len(), 3);
+        testing.expect_eq(values.at(1).unwrap().as_i64().unwrap(), 2);
+        testing.expect_eq(document.get("server.host").unwrap().as_str().unwrap(), "127.0.0.1");
+        testing.expect_eq(document.get("server.nested.value").unwrap().as_i64().unwrap(), -7);
+
+        let encoded = testing.expect_ok(writer.stringify(&document, allocator));
+        let reparsed = testing.expect_ok(parser.parse(encoded.as_str(), allocator));
+        testing.expect_eq(reparsed.get("name").unwrap().as_str().unwrap(), "mosaic");
+        testing.expect_eq(reparsed.get("port").unwrap().as_i64().unwrap(), 8080);
+        testing.expect_eq(reparsed.get("values").unwrap().len(), 3);
+    }
+    testing.expect_eq(tracker.live_blocks(), 0);
+}
+
+test "toml rejects malformed input" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
+    let allocator = tracking.share(&tracker);
+    testing.expect(parser.parse("missing_separator\n", allocator).is_err());
+    testing.expect(parser.parse("values = [1, 2", allocator).is_err());
+    testing.expect(parser.parse("key = ", allocator).is_err());
+}

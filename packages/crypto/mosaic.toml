@@ -1,0 +1,8 @@
+[package]
+name = "crypto"
+version = "0.1.0"
+sources = ["src"]
+
+[c.native]
+headers = ["blake3.h"]
+link_flags = ["-lblake3"]

@@ -1,0 +1,249 @@
+module tls;
+
+import c "gnutls/gnutls.h" as native;
+import c "string.h" as cstring;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    ContextFailed,
+    HandshakeFailed,
+    VerificationFailed,
+    IoError,
+}
+
+@linear
+pub struct Connection {
+    credentials: native.gnutls_certificate_credentials_t;
+    session: native.gnutls_session_t;
+}
+
+fn bytes_pointer(bytes: byte_view) -> raw<u8> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &bytes[0] as raw<u8>;
+}
+
+pub fn init() -> Result<void, Error> {
+    if unsafe { native.gnutls_global_init() } < 0 {
+        return Err(Error.ContextFailed);
+    }
+    return Ok();
+}
+
+fn release(
+    credentials: native.gnutls_certificate_credentials_t,
+    session: native.gnutls_session_t,
+) {
+    unsafe {
+        if session != null {
+            native.gnutls_deinit(session);
+        }
+        if credentials != null {
+            native.gnutls_certificate_free_credentials(credentials);
+        }
+    }
+}
+
+extend Connection {
+    pub static fn connect(fd: c_int, hostname: c_string_view) -> Result<Connection, Error> {
+        return Connection.connect_with_trust(fd, hostname, null, false);
+    }
+
+    pub static fn connect_with_ca(
+        fd: c_int,
+        hostname: c_string_view,
+        ca_file: c_string_view,
+    ) -> Result<Connection, Error> {
+        return Connection.connect_with_trust(fd, hostname, ca_file.as_raw(), true);
+    }
+
+    fn connect_with_trust(
+        fd: c_int,
+        hostname: c_string_view,
+        ca_file: raw<c_char>,
+        use_ca_file: bool,
+    ) -> Result<Connection, Error> {
+        var credentials: native.gnutls_certificate_credentials_t = null;
+        if unsafe { native.gnutls_certificate_allocate_credentials(&raw mut credentials) } < 0 {
+            return Err(Error.ContextFailed);
+        }
+        if use_ca_file {
+            if unsafe {
+                native.gnutls_certificate_set_x509_trust_file(
+                    credentials,
+                    ca_file,
+                    native.GNUTLS_X509_FMT_PEM,
+                )
+            }
+                < 0
+            {
+                release(credentials, null);
+                return Err(Error.ContextFailed);
+            }
+        } else if unsafe { native.gnutls_certificate_set_x509_system_trust(credentials) } < 0 {
+            release(credentials, null);
+            return Err(Error.ContextFailed);
+        }
+
+        var session: native.gnutls_session_t = null;
+        if unsafe {
+            native.gnutls_init(&raw mut session, native.GNUTLS_CLIENT as c_uint)
+        }
+            < 0
+        {
+            release(credentials, null);
+            return Err(Error.ContextFailed);
+        }
+        if unsafe { native.gnutls_priority_set_direct(session, c"NORMAL", null) } < 0 {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        if unsafe {
+            native.gnutls_credentials_set(
+                session,
+                native.GNUTLS_CRD_CERTIFICATE,
+                credentials as raw<void>,
+            )
+        }
+            < 0
+        {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        let hostname_length = unsafe { cstring.strlen(hostname.as_raw()) };
+        if unsafe {
+            native.gnutls_server_name_set(
+                session,
+                native.GNUTLS_NAME_DNS,
+                hostname.as_raw() as raw<void>,
+                hostname_length,
+            )
+        }
+            < 0
+        {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        unsafe {
+            native.gnutls_transport_set_int2(session, fd, fd);
+            native.gnutls_session_set_verify_cert(session, hostname.as_raw(), 0);
+        }
+        if unsafe { native.gnutls_handshake(session) } < 0 {
+            release(credentials, session);
+            return Err(Error.HandshakeFailed);
+        }
+        return Ok(Connection { credentials: credentials, session: session });
+    }
+
+    pub static fn accept(
+        fd: c_int,
+        certificate_path: c_string_view,
+        key_path: c_string_view,
+    ) -> Result<Connection, Error> {
+        var credentials: native.gnutls_certificate_credentials_t = null;
+        if unsafe { native.gnutls_certificate_allocate_credentials(&raw mut credentials) } < 0 {
+            return Err(Error.ContextFailed);
+        }
+        if unsafe {
+            native.gnutls_certificate_set_x509_key_file(
+                credentials,
+                certificate_path.as_raw(),
+                key_path.as_raw(),
+                native.GNUTLS_X509_FMT_PEM,
+            )
+        }
+            < 0
+        {
+            release(credentials, null);
+            return Err(Error.ContextFailed);
+        }
+
+        var session: native.gnutls_session_t = null;
+        if unsafe {
+            native.gnutls_init(&raw mut session, native.GNUTLS_SERVER as c_uint)
+        }
+            < 0
+        {
+            release(credentials, null);
+            return Err(Error.ContextFailed);
+        }
+        if unsafe { native.gnutls_priority_set_direct(session, c"NORMAL", null) } < 0 {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        if unsafe {
+            native.gnutls_credentials_set(
+                session,
+                native.GNUTLS_CRD_CERTIFICATE,
+                credentials as raw<void>,
+            )
+        }
+            < 0
+        {
+            release(credentials, session);
+            return Err(Error.ContextFailed);
+        }
+        unsafe { native.gnutls_transport_set_int2(session, fd, fd); }
+        if unsafe { native.gnutls_handshake(session) } < 0 {
+            release(credentials, session);
+            return Err(Error.HandshakeFailed);
+        }
+        return Ok(Connection { credentials: credentials, session: session });
+    }
+
+    pub fn read(&mut self, buffer: slice_mut<u8>) -> Result<usize, Error> {
+        if buffer.len() == 0 {
+            return Ok(0);
+        }
+        while true {
+            let count = unsafe {
+                native.gnutls_record_recv(
+                    self.session,
+                    &raw mut buffer[0] as raw<void>,
+                    buffer.len() as native.size_t,
+                )
+            };
+            if count == -28 || count == -52 {
+                continue;
+            }
+            if count < 0 {
+                return Err(Error.IoError);
+            }
+            return Ok(count as usize);
+        }
+        return Err(Error.IoError);
+    }
+
+    pub fn write(&mut self, bytes: byte_view) -> Result<usize, Error> {
+        var offset: usize = 0;
+        while offset < bytes.len() {
+            let remaining = bytes[offset:bytes.len()];
+            let count = unsafe {
+                native.gnutls_record_send(
+                    self.session,
+                    bytes_pointer(remaining) as raw<void>,
+                    remaining.len() as native.size_t,
+                )
+            };
+            if count == -28 || count == -52 {
+                continue;
+            }
+            if count <= 0 {
+                return Err(Error.IoError);
+            }
+            offset += count as usize;
+        }
+        return Ok(offset);
+    }
+
+    pub fn close(self) {
+        let Connection { credentials, session } = self;
+        unsafe {
+            native.gnutls_bye(session, native.GNUTLS_SHUT_RDWR);
+        }
+        release(credentials, session);
+    }
+}

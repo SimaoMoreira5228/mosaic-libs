@@ -1,0 +1,497 @@
+module http;
+
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    Incomplete,
+    BadRequestLine,
+    BadStatusLine,
+    BadVersion,
+    BadHeader,
+    BadContentLength,
+    UnsupportedTransferEncoding,
+    OutOfMemory,
+}
+
+pub enum BuildError : Copy, Eq {
+    OutOfMemory,
+}
+
+pub struct Request : Copy {
+    pub method: byte_view;
+    pub target: byte_view;
+    pub minor_version: u8;
+    pub headers: byte_view;
+    pub body: byte_view;
+}
+
+pub struct Response : Copy {
+    pub status: u16;
+    pub reason: byte_view;
+    pub minor_version: u8;
+    pub headers: byte_view;
+    pub body: byte_view;
+}
+
+pub struct RequestParse : Copy {
+    pub request: Request;
+    pub consumed: usize;
+}
+
+pub struct ResponseParse : Copy {
+    pub response: Response;
+    pub consumed: usize;
+}
+
+pub struct Headers : Copy {
+    pub raw: byte_view;
+}
+
+pub struct Target : Copy {
+    pub path: byte_view;
+    pub query: byte_view;
+}
+
+struct Line : Copy {
+    content: byte_view;
+    rest: byte_view;
+}
+
+fn take_line(text: byte_view) -> Result<Line, Error> {
+    let ending = match text.find("\r\n".as_bytes()) {
+        Some(position) => position,
+        None => return Err(Error.Incomplete),
+    };
+    return Ok(
+        Line {
+            content: text[0:ending],
+            rest: text[ending + 2:text.len()],
+        },
+    );
+}
+
+fn lower(byte: u8) -> u8 {
+    if byte >= 65 && byte <= 90 {
+        return byte + 32;
+    }
+    return byte;
+}
+
+fn same_name(left: byte_view, right: byte_view) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    var index: usize = 0;
+    while index < left.len() {
+        if lower(left[index]) != lower(right[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn trim_space(text: byte_view) -> byte_view {
+    var start: usize = 0;
+    var end = text.len();
+    while start < end && (text[start] == 32 || text[start] == 9) {
+        start += 1;
+    }
+    while end > start && (text[end - 1] == 32 || text[end - 1] == 9) {
+        end -= 1;
+    }
+    return text[start:end];
+}
+
+fn split_space(text: byte_view) -> Option<Line> {
+    let position = match text.find(" ".as_bytes()) {
+        Some(found) => found,
+        None => return None,
+    };
+    return Some(
+        Line {
+            content: text[0:position],
+            rest: text[position + 1:text.len()],
+        },
+    );
+}
+
+fn same_text(left: byte_view, right: string_view) -> bool {
+    let expected = right.as_bytes();
+    if left.len() != expected.len() {
+        return false;
+    }
+    var index: usize = 0;
+    while index < left.len() {
+        if left[index] != expected[index] {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+fn parse_decimal(text: byte_view) -> Option<usize> {
+    if text.len() == 0 {
+        return None;
+    }
+    var value: usize = 0;
+    var index: usize = 0;
+    while index < text.len() {
+        let byte = text[index];
+        if byte < 48 || byte > 57 {
+            return None;
+        }
+        let digit = (byte - 48) as usize;
+        if value > (usize.max_value() - digit) / 10 {
+            return None;
+        }
+        value = value * 10 + digit;
+        index += 1;
+    }
+    return Some(value);
+}
+
+extend Headers {
+    pub fn get(&self, name: string_view) -> Option<byte_view> {
+        let expected = name.as_bytes();
+        var start: usize = 0;
+        while start < self.raw.len() {
+            let remaining = self.raw[start:self.raw.len()];
+            let ending = match remaining.find("\r\n".as_bytes()) {
+                Some(position) => start + position,
+                None => self.raw.len(),
+            };
+            let line = self.raw[start:ending];
+            if ending < self.raw.len() {
+                start = ending + 2;
+            } else {
+                start = ending;
+            }
+            let colon = match line.find(":".as_bytes()) {
+                Some(position) => position,
+                None => continue,
+            };
+            let candidate = line[0:colon];
+            if candidate.len() != expected.len() {
+                continue;
+            }
+            var matches = true;
+            var index: usize = 0;
+            while index < candidate.len() {
+                if lower(candidate[index]) != lower(expected[index]) {
+                    matches = false;
+                    break;
+                }
+                index += 1;
+            }
+            if matches {
+                return Some(trim_space(line[colon + 1:line.len()]));
+            }
+        }
+        return None;
+    }
+}
+
+fn validate_header_line(line: byte_view) -> Result<void, Error> {
+    let colon = match line.find(":".as_bytes()) {
+        Some(position) => position,
+        None => return Err(Error.BadHeader),
+    };
+    if colon == 0 {
+        return Err(Error.BadHeader);
+    }
+    var index: usize = 0;
+    while index < colon {
+        let byte = line[index];
+        if byte <= 32 || byte >= 127 || byte == 58 {
+            return Err(Error.BadHeader);
+        }
+        index += 1;
+    }
+    return Ok();
+}
+
+fn body_length(headers: byte_view) -> Result<usize, Error> {
+    let headers_view = Headers { raw: headers };
+    if headers_view.get("transfer-encoding").is_some() {
+        return Err(Error.UnsupportedTransferEncoding);
+    }
+    return match headers_view.get("content-length") {
+        Some(value) => match parse_decimal(value) {
+            Some(length) => Ok(length),
+            None => Err(Error.BadContentLength),
+        }
+        None => Ok(0),
+    };
+}
+
+fn parse_version(word: byte_view) -> Result<u8, Error> {
+    if same_text(word, "HTTP/1.1") {
+        return Ok(1);
+    }
+    if same_text(word, "HTTP/1.0") {
+        return Ok(0);
+    }
+    return Err(Error.BadVersion);
+}
+
+pub fn parse_request(input: byte_view) -> Result<RequestParse, Error> {
+    let first = try take_line(input);
+    let method_word = match split_space(first.content) {
+        Some(word) => word,
+        None => return Err(Error.BadRequestLine),
+    };
+    let target_word = match split_space(method_word.rest) {
+        Some(word) => word,
+        None => return Err(Error.BadRequestLine),
+    };
+    if method_word.content.len() == 0 || target_word.content.len() == 0 {
+        return Err(Error.BadRequestLine);
+    }
+    let minor = try parse_version(target_word.rest);
+
+    var offset = input.len() - first.rest.len();
+    let headers_start = offset;
+    while true {
+        if offset >= input.len() {
+            return Err(Error.Incomplete);
+        }
+        let line = try take_line(input[offset:input.len()]);
+        let line_start = offset;
+        offset = input.len() - line.rest.len();
+        if line.content.len() == 0 {
+            let headers = input[headers_start:line_start];
+            let length = try body_length(headers);
+            if input.len() - offset < length {
+                return Err(Error.Incomplete);
+            }
+            let body = input[offset:offset + length];
+            let request = Request {
+                method: method_word.content,
+                target: target_word.content,
+                minor_version: minor,
+                headers: headers,
+                body: body,
+            };
+            return Ok(RequestParse { request: request, consumed: offset + length });
+        }
+        try validate_header_line(line.content);
+    }
+    return Err(Error.Incomplete);
+}
+
+pub fn parse_response(input: byte_view) -> Result<ResponseParse, Error> {
+    let first = try take_line(input);
+    let version_word = match split_space(first.content) {
+        Some(word) => word,
+        None => return Err(Error.BadStatusLine),
+    };
+    let minor = try parse_version(version_word.content);
+    let status_part = version_word.rest;
+    var status_word = status_part;
+    var reason = status_part[status_part.len():status_part.len()];
+    match split_space(status_part) {
+        Some(word) => {
+            status_word = word.content;
+            reason = word.rest;
+        }
+        None => {}
+    }
+    let status_value = match parse_decimal(status_word) {
+        Some(value) => value,
+        None => return Err(Error.BadStatusLine),
+    };
+    if status_word.len() != 3 || status_value > 999 {
+        return Err(Error.BadStatusLine);
+    }
+
+    var offset = input.len() - first.rest.len();
+    let headers_start = offset;
+    while true {
+        if offset >= input.len() {
+            return Err(Error.Incomplete);
+        }
+        let line = try take_line(input[offset:input.len()]);
+        let line_start = offset;
+        offset = input.len() - line.rest.len();
+        if line.content.len() == 0 {
+            let headers = input[headers_start:line_start];
+            let length = try body_length(headers);
+            if input.len() - offset < length {
+                return Err(Error.Incomplete);
+            }
+            let body = input[offset:offset + length];
+            let response = Response {
+                status: status_value as u16,
+                reason: reason,
+                minor_version: minor,
+                headers: headers,
+                body: body,
+            };
+            return Ok(ResponseParse { response: response, consumed: offset + length });
+        }
+        try validate_header_line(line.content);
+    }
+    return Err(Error.Incomplete);
+}
+
+extend Request {
+    pub fn header(&self, name: string_view) -> Option<byte_view> {
+        return Headers { raw: self.headers }.get(name);
+    }
+
+    pub fn split_target(&self) -> Target {
+        return match self.target.find("?".as_bytes()) {
+            Some(position) => Target {
+                path: self.target[0:position],
+                query: self.target[position + 1:self.target.len()],
+            },
+            None => Target {
+                path: self.target,
+                query: self.target[self.target.len():self.target.len()],
+            },
+        };
+    }
+
+    pub fn keeps_alive(&self) -> bool {
+        return match self.header("connection") {
+            Some(value) => !same_text(value, "close"),
+            None => self.minor_version == 1,
+        };
+    }
+}
+
+extend Response {
+    pub fn header(&self, name: string_view) -> Option<byte_view> {
+        return Headers { raw: self.headers }.get(name);
+    }
+
+    pub fn keeps_alive(&self) -> bool {
+        return match self.header("connection") {
+            Some(value) => !same_text(value, "close"),
+            None => self.minor_version == 1,
+        };
+    }
+}
+
+fn push_bytes<A: alloc.Allocator + Copy>(
+    out: &mut vec.Vec<u8, A>,
+    bytes: byte_view,
+) -> Result<void, BuildError> {
+    if out.try_push_bytes(bytes).is_err() {
+        return Err(BuildError.OutOfMemory);
+    }
+    return Ok();
+}
+
+fn push_text<A: alloc.Allocator + Copy>(
+    out: &mut vec.Vec<u8, A>,
+    text: string_view,
+) -> Result<void, BuildError> {
+    return push_bytes(out, text.as_bytes());
+}
+
+fn push_u64<A: alloc.Allocator + Copy>(
+    out: &mut vec.Vec<u8, A>,
+    value: u64,
+) -> Result<void, BuildError> {
+    if value == 0 {
+        return push_text(out, "0");
+    }
+    var digits: u8[20] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var count: usize = 0;
+    var remaining = value;
+    while remaining > 0 {
+        digits[count] = (remaining % 10) as u8 + 48;
+        count += 1;
+        remaining /= 10;
+    }
+    while count > 0 {
+        count -= 1;
+        let byte = digits[count];
+        if out.try_push(byte).is_err() {
+            return Err(BuildError.OutOfMemory);
+        }
+    }
+    return Ok();
+}
+
+pub fn encode_request<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    target: string_view,
+    host: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<vec.Vec<u8, A>, BuildError> {
+    var out: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    try push_text(&mut out, method);
+    try push_text(&mut out, " ");
+    try push_text(&mut out, target);
+    try push_text(&mut out, " HTTP/1.1\r\nHost: ");
+    try push_text(&mut out, host);
+    try push_text(&mut out, "\r\nContent-Length: ");
+    try push_u64(&mut out, body.len() as u64);
+    try push_text(&mut out, "\r\nConnection: close\r\n");
+    if content_type.len() > 0 {
+        try push_text(&mut out, "Content-Type: ");
+        try push_text(&mut out, content_type);
+        try push_text(&mut out, "\r\n");
+    }
+    try push_text(&mut out, "\r\n");
+    try push_bytes(&mut out, body);
+    return Ok(out);
+}
+
+pub fn encode_response<A: alloc.Allocator + Copy>(
+    allocator: A,
+    status: u16,
+    reason: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<vec.Vec<u8, A>, BuildError> {
+    var out: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    try push_text(&mut out, "HTTP/1.1 ");
+    try push_u64(&mut out, status as u64);
+    try push_text(&mut out, " ");
+    try push_text(&mut out, reason);
+    try push_text(&mut out, "\r\nContent-Length: ");
+    try push_u64(&mut out, body.len() as u64);
+    try push_text(&mut out, "\r\nConnection: close\r\n");
+    if content_type.len() > 0 {
+        try push_text(&mut out, "Content-Type: ");
+        try push_text(&mut out, content_type);
+        try push_text(&mut out, "\r\n");
+    }
+    try push_text(&mut out, "\r\n");
+    try push_bytes(&mut out, body);
+    return Ok(out);
+}

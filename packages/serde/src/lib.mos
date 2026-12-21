@@ -1,0 +1,217 @@
+module serde;
+
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.option;
+import std.core.result;
+
+pub enum Error : Copy, Eq {
+    EndOfInput,
+    UnexpectedByte(usize),
+    InvalidNumber(usize),
+    InvalidEscape(usize),
+    InvalidUtf8(usize),
+    TooDeep,
+    DuplicateKey(usize),
+    UnknownKey,
+    TypeMismatch,
+    Unsupported,
+    OutOfMemory,
+}
+
+pub interface Serializer {
+    fn write_null(&mut self) -> Result<void, Error>;
+    fn write_bool(&mut self, value: bool) -> Result<void, Error>;
+    fn write_i64(&mut self, value: i64) -> Result<void, Error>;
+    fn write_u64(&mut self, value: u64) -> Result<void, Error>;
+    fn write_string(&mut self, value: string_view) -> Result<void, Error>;
+    fn begin_seq(&mut self) -> Result<void, Error>;
+    fn end_seq(&mut self) -> Result<void, Error>;
+    fn begin_map(&mut self) -> Result<void, Error>;
+    fn write_key(&mut self, name: string_view) -> Result<void, Error>;
+    fn end_map(&mut self) -> Result<void, Error>;
+}
+
+pub interface Serialize {
+    fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error>;
+}
+
+pub fn serialize_into<T: Serialize, S: Serializer>(
+    value: &T,
+    serializer: &mut S,
+) -> Result<void, Error> {
+    return value.serialize(serializer);
+}
+
+extend bool : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return serializer.write_bool(*self);
+    }
+}
+
+extend i64 : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return serializer.write_i64(*self);
+    }
+}
+
+extend u64 : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return serializer.write_u64(*self);
+    }
+}
+
+extend string_view : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return serializer.write_string(*self);
+    }
+}
+
+extend<A: alloc.Allocator> string.String<A> : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return serializer.write_string(self.as_str());
+    }
+}
+
+extend<T: Serialize, A: alloc.Allocator> vec.Vec<T, A> : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        try serializer.begin_seq();
+        var index: usize = 0;
+        while index < self.len() {
+            try self.get(index).unwrap().serialize(serializer);
+            index += 1;
+        }
+        return serializer.end_seq();
+    }
+}
+
+fn push_byte<A: alloc.Allocator>(out: &mut string.String<A>, byte: u8) -> Result<void, Error> {
+    if out.try_push_byte(byte).is_err() {
+        return Err(Error.OutOfMemory);
+    }
+    return Ok();
+}
+
+fn push_ascii<A: alloc.Allocator>(out: &mut string.String<A>, text: string_view) -> Result<
+    void,
+    Error,
+> {
+    if out.try_push_str(text).is_err() {
+        return Err(Error.OutOfMemory);
+    }
+    return Ok();
+}
+
+pub fn push_u64<A: alloc.Allocator>(out: &mut string.String<A>, value: u64) -> Result<void, Error> {
+    if value == 0 {
+        return push_byte(out, 48);
+    }
+
+    var digits: u8[20] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var count: usize = 0;
+    var rest = value;
+    while rest > 0 {
+        digits[count] = (rest % 10) as u8 + 48;
+        count += 1;
+        rest /= 10;
+    }
+    while count > 0 {
+        count -= 1;
+        try push_byte(out, digits[count]);
+    }
+    return Ok();
+}
+
+pub fn push_i64<A: alloc.Allocator>(out: &mut string.String<A>, value: i64) -> Result<void, Error> {
+    if value >= 0 {
+        return push_u64(out, value as u64);
+    }
+    try push_byte(out, 45);
+    let magnitude = ((-(value + 1)) as u64) + 1;
+    return push_u64(out, magnitude);
+}
+
+fn hex_digit(value: u8) -> u8 {
+    if value < 10 {
+        return value + 48;
+    }
+    return value - 10 + 97;
+}
+
+pub fn push_escaped_string<A: alloc.Allocator>(
+    out: &mut string.String<A>,
+    text: string_view,
+    quote: u8,
+) -> Result<void, Error> {
+    try push_byte(out, quote);
+    var start: usize = 0;
+    var index: usize = 0;
+    while index < text.len() {
+        let byte = text[index];
+        let needs_escape = byte == quote || byte == 92 || byte < 32;
+        if !needs_escape {
+            index += 1;
+            continue;
+        }
+        if index > start {
+            try push_ascii(out, text[start:index]);
+        }
+        if byte == quote {
+            try push_ascii(out, "\\");
+            try push_byte(out, byte);
+        } else if byte == 92 {
+            try push_ascii(out, "\\\\");
+        } else if byte == 10 {
+            try push_ascii(out, "\\n");
+        } else if byte == 13 {
+            try push_ascii(out, "\\r");
+        } else if byte == 9 {
+            try push_ascii(out, "\\t");
+        } else if byte == 8 {
+            try push_ascii(out, "\\b");
+        } else if byte == 12 {
+            try push_ascii(out, "\\f");
+        } else {
+            try push_ascii(out, "\\u00");
+            try push_byte(out, hex_digit(byte >> 4));
+            try push_byte(out, hex_digit(byte & 15));
+        }
+        index += 1;
+        start = index;
+    }
+    if start < text.len() {
+        try push_ascii(out, text[start:text.len()]);
+    }
+    return push_byte(out, quote);
+}
+
+extend<T: Serialize> Option<T> : Serialize {
+    pub fn serialize<S: Serializer>(&self, serializer: &mut S) -> Result<void, Error> {
+        return match self {
+            Some(value) => value.serialize(serializer),
+            None => serializer.write_null(),
+        };
+    }
+}

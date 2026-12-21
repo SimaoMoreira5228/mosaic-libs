@@ -1,0 +1,444 @@
+module http.server;
+
+import c "http_socket.h" as native;
+import http;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    ResolveFailed,
+    BindFailed,
+    ListenFailed,
+    AcceptFailed,
+    ReadFailed,
+    InvalidRequest,
+    SendFailed,
+    OutOfMemory,
+}
+
+pub type Descriptor = native.mosaic_http_fd;
+
+pub struct Server {
+    descriptor: Descriptor;
+}
+
+pub struct Connection {
+    descriptor: Descriptor;
+}
+
+pub struct RequestData<A: alloc.Allocator + Copy> {
+    pub method: vec.Vec<u8, A>;
+    pub target: vec.Vec<u8, A>;
+    pub headers: vec.Vec<u8, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+pub fn listen(host: byte_view, port: u16) -> Result<Server, Error> {
+    if host.len() >= 256 {
+        return Err(Error.ResolveFailed);
+    }
+    var host_pointer: raw<c_char> = null;
+    if host.len() > 0 {
+        host_pointer = &host[0] as raw<u8> as raw<c_char>;
+    }
+    let listener = unsafe {
+        native.mosaic_http_tcp_listen(
+            host_pointer,
+            host.len() as native.size_t,
+            port as c_int,
+        )
+    };
+    if listener < 0 {
+        return Err(Error.BindFailed);
+    }
+    return Ok(Server { descriptor: listener });
+}
+
+extend Server {
+    pub fn accept(&mut self) -> Result<Connection, Error> {
+        let client = unsafe { native.mosaic_http_tcp_accept(self.descriptor) };
+        if client < 0 {
+            return Err(Error.AcceptFailed);
+        }
+        return Ok(Connection { descriptor: client });
+    }
+
+    pub fn close(self) {
+        let Server { descriptor } = self;
+        unsafe { native.mosaic_http_close(descriptor); }
+    }
+}
+
+extend Connection {
+    pub fn descriptor(&self) -> Descriptor {
+        return self.descriptor;
+    }
+
+    pub fn close(self) {
+        let Connection { descriptor } = self;
+        unsafe { native.mosaic_http_close(descriptor); }
+    }
+
+    pub fn read_request<A: alloc.Allocator + Copy>(
+        &mut self,
+        allocator: A,
+    ) -> Result<RequestData<A>, Error> {
+        var received: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+        var scratch: u8[256] = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        while true {
+            let count = unsafe {
+                native.mosaic_http_recv(
+                    self.descriptor,
+                    &raw mut scratch[0] as raw<u8>,
+                    512 as native.size_t,
+                )
+            };
+            if count < 0 {
+                return Err(Error.ReadFailed);
+            }
+            if count == 0 {
+                return Err(Error.InvalidRequest);
+            }
+            let chunk = unsafe {
+                byte_view.from_parts(&raw mut scratch[0] as raw<u8>, count as usize)
+            };
+            if received.try_push_bytes(chunk).is_err() {
+                return Err(Error.OutOfMemory);
+            }
+            let snapshot = unsafe {
+                byte_view.from_parts(received.as_pointer(), received.len())
+            };
+            match http.parse_request(snapshot) {
+                Ok(parsed) => {
+                    let request = parsed.request;
+                    var method: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                    var target: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                    var headers: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                    var body: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                    if method.try_push_bytes(request.method).is_err()
+                        || target.try_push_bytes(request.target).is_err()
+                        || headers.try_push_bytes(request.headers).is_err()
+                        || body.try_push_bytes(request.body).is_err()
+                    {
+                        return Err(Error.OutOfMemory);
+                    }
+                    return Ok(
+                        RequestData {
+                            method: method,
+                            target: target,
+                            headers: headers,
+                            body: body,
+                        },
+                    );
+                }
+                Err(http.Error.Incomplete) => continue,
+                Err(_) => return Err(Error.InvalidRequest),
+            }
+        }
+        return Err(Error.InvalidRequest);
+    }
+
+    pub fn respond<A: alloc.Allocator + Copy>(
+        &mut self,
+        allocator: A,
+        status: u16,
+        reason: string_view,
+        content_type: string_view,
+        body: byte_view,
+    ) -> Result<void, Error> {
+        let encoded = match http.encode_response(
+            allocator,
+            status,
+            reason,
+            content_type,
+            body,
+        ) {
+            Ok(value) => value,
+            Err(_) => return Err(Error.OutOfMemory),
+        };
+        let bytes = unsafe { byte_view.from_parts(encoded.as_pointer(), encoded.len()) };
+        var offset: usize = 0;
+        while offset < bytes.len() {
+            let remaining = bytes[offset:bytes.len()];
+            let sent = unsafe {
+                native.mosaic_http_send(
+                    self.descriptor,
+                    &remaining[0] as raw<u8>,
+                    remaining.len() as native.size_t,
+                )
+            };
+            if sent <= 0 {
+                return Err(Error.SendFailed);
+            }
+            offset += sent as usize;
+        }
+        return Ok();
+    }
+}
+
+extend<A: alloc.Allocator + Copy> RequestData<A> {
+    pub fn header(&self, name: string_view) -> Option<byte_view> {
+        let raw = unsafe { byte_view.from_parts(self.headers.as_pointer(), self.headers.len()) };
+        return http.Headers { raw: raw }.get(name);
+    }
+}

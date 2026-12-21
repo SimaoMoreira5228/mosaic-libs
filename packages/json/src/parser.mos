@@ -1,0 +1,434 @@
+module json.parser;
+
+import json;
+import serde;
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+const MAX_DEPTH: usize = 128;
+
+const QUOTE: u8 = 34;
+
+const BACKSLASH: u8 = 92;
+
+const COMMA: u8 = 44;
+
+const COLON: u8 = 58;
+
+const OPEN_BRACE: u8 = 123;
+
+const CLOSE_BRACE: u8 = 125;
+
+const OPEN_BRACKET: u8 = 91;
+
+const CLOSE_BRACKET: u8 = 93;
+
+const MINUS: u8 = 45;
+
+struct Cursor : Copy {
+    source: string_view;
+    position: usize;
+}
+
+struct Parsed<A: alloc.Allocator + Copy> {
+    value: json.Value<A>;
+    rest: Cursor;
+}
+
+struct TextStep<A: alloc.Allocator + Copy> {
+    text: string.String<A>;
+    rest: Cursor;
+}
+
+fn is_digit(byte: u8) -> bool {
+    return byte >= 48 && byte <= 57;
+}
+
+extend Cursor {
+    fn peek(self) -> Option<u8> {
+        return self.source.byte_at(self.position);
+    }
+
+    fn advance(self, count: usize) -> Cursor {
+        return Cursor { source: self.source, position: self.position + count };
+    }
+
+    fn skip_space(self) -> Cursor {
+        var cursor = self;
+        while true {
+            let byte = match cursor.peek() {
+                Some(value) => value,
+                None => return cursor,
+            };
+            if byte != 32 && byte != 10 && byte != 13 && byte != 9 {
+                return cursor;
+            }
+            cursor = cursor.advance(1);
+        }
+        return cursor;
+    }
+
+    fn expect(self, byte: u8) -> Result<Cursor, serde.Error> {
+        let found = match self.peek() {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if found != byte {
+            return Err(serde.Error.UnexpectedByte(self.position));
+        }
+        return Ok(self.advance(1));
+    }
+
+    fn take_literal(self, word: string_view) -> Result<Cursor, serde.Error> {
+        var cursor = self;
+        var index: usize = 0;
+        while index < word.len() {
+            cursor = try cursor.expect(word[index]);
+            index += 1;
+        }
+        return Ok(cursor);
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u32> {
+    if byte >= 48 && byte <= 57 {
+        return Some((byte - 48) as u32);
+    }
+    if byte >= 97 && byte <= 102 {
+        return Some((byte - 97 + 10) as u32);
+    }
+    if byte >= 65 && byte <= 70 {
+        return Some((byte - 65 + 10) as u32);
+    }
+    return None;
+}
+
+fn parse_hex4(source: string_view, position: usize) -> Option<u32> {
+    if position + 4 > source.len() {
+        return None;
+    }
+    var value: u32 = 0;
+    var index: usize = 0;
+    while index < 4 {
+        let digit = match hex_digit(source[position + index]) {
+            Some(found) => found,
+            None => return None,
+        };
+        value = (value << 4) | digit;
+        index += 1;
+    }
+    return Some(value);
+}
+
+fn push_scalar<A: alloc.Allocator + Copy>(
+    text: &mut string.String<A>,
+    scalar: u32,
+    position: usize,
+) -> Result<void, serde.Error> {
+    var encoded: u8[4] = [0, 0, 0, 0];
+    var count: usize = 0;
+    if scalar < 128 {
+        encoded[0] = scalar as u8;
+        count = 1;
+    } else if scalar < 2048 {
+        encoded[0] = 192 | ((scalar >> 6) as u8);
+        encoded[1] = 128 | ((scalar & 63) as u8);
+        count = 2;
+    } else if scalar < 65536 {
+        encoded[0] = 224 | ((scalar >> 12) as u8);
+        encoded[1] = 128 | ((scalar >> 6) & 63) as u8;
+        encoded[2] = 128 | (scalar & 63) as u8;
+        count = 3;
+    } else {
+        encoded[0] = 240 | ((scalar >> 18) as u8);
+        encoded[1] = 128 | (((scalar >> 12) & 63) as u8);
+        encoded[2] = 128 | (((scalar >> 6) & 63) as u8);
+        encoded[3] = 128 | (scalar & 63) as u8;
+        count = 4;
+    }
+    let view = unsafe { string_view.from_parts(&raw mut encoded[0] as raw<u8>, count) };
+    if text.try_push_str(view).is_err() {
+        return Err(serde.Error.InvalidUtf8(position));
+    }
+    return Ok();
+}
+
+fn parse_string<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+) -> Result<TextStep<A>, serde.Error> {
+    let opened = try cursor.expect(QUOTE);
+    var text = string.String.new_in(allocator);
+    var position = opened.position;
+    while true {
+        let byte = match opened.source.byte_at(position) {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == QUOTE {
+            let rest = Cursor { source: opened.source, position: position + 1 };
+            return Ok(TextStep { text: text, rest: rest });
+        }
+        if byte < 32 {
+            return Err(serde.Error.InvalidEscape(position));
+        }
+        if byte != BACKSLASH {
+            let start = position;
+            while position < opened.source.len() {
+                let current = opened.source[position];
+                if current == QUOTE || current == BACKSLASH || current < 32 {
+                    break;
+                }
+                position += 1;
+            }
+            if text.try_push_str(opened.source[start:position]).is_err() {
+                return Err(serde.Error.OutOfMemory);
+            }
+            continue;
+        }
+
+        let escape_position = position;
+        position += 1;
+        let escaped = match opened.source.byte_at(position) {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if escaped == 117 {
+            let code = match parse_hex4(opened.source, position + 1) {
+                Some(value) => value,
+                None => return Err(serde.Error.InvalidEscape(escape_position)),
+            };
+            position += 5;
+            var scalar = code;
+            if code >= 55296 && code <= 56319 {
+                if position + 6 > opened.source.len()
+                    || opened.source[position] != BACKSLASH
+                    || opened.source[position + 1] != 117
+                {
+                    return Err(serde.Error.InvalidEscape(escape_position));
+                }
+                let low = match parse_hex4(opened.source, position + 2) {
+                    Some(value) => value,
+                    None => return Err(serde.Error.InvalidEscape(escape_position)),
+                };
+                if low < 56320 || low > 57343 {
+                    return Err(serde.Error.InvalidEscape(escape_position));
+                }
+                scalar = 65536 + ((code - 55296) << 10) + (low - 56320);
+                position += 6;
+            } else if code >= 56320 && code <= 57343 {
+                return Err(serde.Error.InvalidEscape(escape_position));
+            }
+            try push_scalar(&mut text, scalar, escape_position);
+            continue;
+        }
+
+        var decoded: u8 = 0;
+        if escaped == 34 {
+            decoded = 34;
+        } else if escaped == 92 {
+            decoded = 92;
+        } else if escaped == 47 {
+            decoded = 47;
+        } else if escaped == 98 {
+            decoded = 8;
+        } else if escaped == 102 {
+            decoded = 12;
+        } else if escaped == 110 {
+            decoded = 10;
+        } else if escaped == 114 {
+            decoded = 13;
+        } else if escaped == 116 {
+            decoded = 9;
+        } else {
+            return Err(serde.Error.InvalidEscape(escape_position));
+        }
+        if text.try_push_byte(decoded).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        position += 1;
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_number<A: alloc.Allocator + Copy>(cursor: Cursor) -> Result<Parsed<A>, serde.Error> {
+    let start = cursor.position;
+    var position = start;
+    let negative = cursor.source.byte_at(position) == Some(MINUS);
+    if negative {
+        position += 1;
+    }
+    let first = match cursor.source.byte_at(position) {
+        Some(value) => value,
+        None => return Err(serde.Error.InvalidNumber(start)),
+    };
+    if first == 48 {
+        position += 1;
+        if is_digit(cursor.source.byte_at(position).unwrap_or(32)) {
+            return Err(serde.Error.InvalidNumber(start));
+        }
+    } else if is_digit(first) {
+        while is_digit(cursor.source.byte_at(position).unwrap_or(32)) {
+            position += 1;
+        }
+    } else {
+        return Err(serde.Error.InvalidNumber(start));
+    }
+
+    let next = cursor.source.byte_at(position);
+    if next == Some(46) || next == Some(101) || next == Some(69) {
+        return Err(serde.Error.InvalidNumber(position));
+    }
+    let token = cursor.source[start:position];
+    var value = json.Value.Null;
+    if negative {
+        let parsed = match token.parse_i64() {
+            Some(found) => found,
+            None => return Err(serde.Error.InvalidNumber(start)),
+        };
+        value = json.Value.Int(parsed);
+    } else {
+        let parsed = match token.parse_u64() {
+            Some(found) => found,
+            None => return Err(serde.Error.InvalidNumber(start)),
+        };
+        if parsed <= i64.max_value() as u64 {
+            value = json.Value.Int(parsed as i64);
+        } else {
+            value = json.Value.Uint(parsed);
+        }
+    }
+    let rest = Cursor { source: cursor.source, position: position };
+    return Ok(Parsed { value: value, rest: rest });
+}
+
+fn parse_array<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+    depth: usize,
+) -> Result<Parsed<A>, serde.Error> {
+    var rest = try cursor.expect(OPEN_BRACKET);
+    var items: vec.Vec<json.Value<A>, A> = vec.Vec.new_in(allocator);
+    rest = rest.skip_space();
+    if rest.peek().unwrap_or(0) == CLOSE_BRACKET {
+        let value: json.Value<A> = json.Value.Array(items);
+        return Ok(Parsed { value: value, rest: rest.advance(1) });
+    }
+    while true {
+        let element = try parse_value(rest, allocator, depth + 1);
+        let Parsed { value, rest: after } = element;
+        if items.try_push(value).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        let separator = after.skip_space();
+        let byte = match separator.peek() {
+            Some(found) => found,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == CLOSE_BRACKET {
+            let array: json.Value<A> = json.Value.Array(items);
+            return Ok(Parsed { value: array, rest: separator.advance(1) });
+        }
+        rest = try separator.expect(COMMA);
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_object<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+    depth: usize,
+) -> Result<Parsed<A>, serde.Error> {
+    var rest = try cursor.expect(OPEN_BRACE);
+    var members: vec.Vec<json.Member<A>, A> = vec.Vec.new_in(allocator);
+    rest = rest.skip_space();
+    if rest.peek().unwrap_or(0) == CLOSE_BRACE {
+        let value: json.Value<A> = json.Value.Object(members);
+        return Ok(Parsed { value: value, rest: rest.advance(1) });
+    }
+    while true {
+        let name_step = try parse_string(rest.skip_space(), allocator);
+        let TextStep { text: key_text, rest: key_rest } = name_step;
+        let colon = try key_rest.skip_space().expect(COLON);
+        let element = try parse_value(colon, allocator, depth + 1);
+        let Parsed { value, rest: after } = element;
+        let member = json.Member { key: key_text, value: value };
+        if members.try_push(member).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        let separator = after.skip_space();
+        let byte = match separator.peek() {
+            Some(found) => found,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == CLOSE_BRACE {
+            let object: json.Value<A> = json.Value.Object(members);
+            return Ok(Parsed { value: object, rest: separator.advance(1) });
+        }
+        rest = try separator.expect(COMMA);
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_value<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+    depth: usize,
+) -> Result<Parsed<A>, serde.Error> {
+    if depth > MAX_DEPTH {
+        return Err(serde.Error.TooDeep);
+    }
+    let start = cursor.skip_space();
+    let byte = match start.peek() {
+        Some(value) => value,
+        None => return Err(serde.Error.EndOfInput),
+    };
+    if byte == QUOTE {
+        let step = try parse_string(start, allocator);
+        let TextStep { text, rest } = step;
+        let value: json.Value<A> = json.Value.String(text);
+        return Ok(Parsed { value: value, rest: rest });
+    }
+    if byte == OPEN_BRACKET {
+        return parse_array(start, allocator, depth);
+    }
+    if byte == OPEN_BRACE {
+        return parse_object(start, allocator, depth);
+    }
+    if byte == 110 {
+        let value: json.Value<A> = json.Value.Null;
+        return Ok(Parsed { value: value, rest: try start.take_literal("null") });
+    }
+    if byte == 116 {
+        let value: json.Value<A> = json.Value.Bool(true);
+        return Ok(Parsed { value: value, rest: try start.take_literal("true") });
+    }
+    if byte == 102 {
+        let value: json.Value<A> = json.Value.Bool(false);
+        return Ok(Parsed { value: value, rest: try start.take_literal("false") });
+    }
+    if byte == MINUS || is_digit(byte) {
+        return parse_number(start);
+    }
+    return Err(serde.Error.UnexpectedByte(start.position));
+}
+
+pub fn parse<A: alloc.Allocator + Copy>(
+    input: string_view,
+    allocator: A,
+) -> Result<json.Value<A>, serde.Error> {
+    if !bytes.is_utf8(input.as_bytes()) {
+        return Err(serde.Error.InvalidUtf8(0));
+    }
+    let parsed = try parse_value(Cursor { source: input, position: 0 }, allocator, 0);
+    let Parsed { value, rest } = parsed;
+    let tail = rest.skip_space();
+    if tail.position != input.len() {
+        return Err(serde.Error.UnexpectedByte(tail.position));
+    }
+    return Ok(value);
+}

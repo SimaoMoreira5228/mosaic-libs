@@ -1,0 +1,327 @@
+module sodium;
+
+import c "sodium.h" as native;
+import std.core.bytes;
+import std.core.result;
+
+pub enum Error : Copy, Eq {
+    InitFailed,
+    InvalidLength,
+    TooSmall,
+    AuthenticationFailed,
+}
+
+pub struct Digest : Copy, Eq {
+    pub bytes: u8[32];
+}
+
+fn zero_digest() -> u8[32] {
+    return [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}
+
+fn bytes_pointer(bytes: byte_view) -> raw<u8> {
+    if bytes.len() == 0 {
+        return null;
+    }
+    return &bytes[0] as raw<u8>;
+}
+
+pub fn init() -> Result<void, Error> {
+    if unsafe { native.sodium_init() } < 0 {
+        return Err(Error.InitFailed);
+    }
+    return Ok();
+}
+
+extend Digest {
+    pub fn as_bytes(&self) -> byte_view {
+        return unsafe { byte_view.from_parts(&self.bytes[0] as raw<u8>, 32) };
+    }
+
+    pub fn equals(&self, other: &Digest) -> bool {
+        return constant_time_eq(self.as_bytes(), other.as_bytes());
+    }
+}
+
+pub fn constant_time_eq(left: byte_view, right: byte_view) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    return unsafe {
+        native.sodium_memcmp(
+            bytes_pointer(left) as raw<void>,
+            bytes_pointer(right) as raw<void>,
+            left.len() as native.size_t,
+        )
+            == 0
+    };
+}
+
+pub fn sha256(data: byte_view) -> Digest {
+    var hash = Digest { bytes: zero_digest() };
+    unsafe {
+        native.crypto_hash_sha256(
+            &raw mut hash.bytes[0],
+            bytes_pointer(data),
+            data.len() as c_ulonglong,
+        );
+    }
+    return hash;
+}
+
+pub fn random(out: slice_mut<u8>) -> Result<void, Error> {
+    if out.len() == 0 {
+        return Ok();
+    }
+    unsafe {
+        native.randombytes_buf(
+            &raw mut out[0] as raw<void>,
+            out.len() as native.size_t,
+        );
+    }
+    return Ok();
+}
+
+fn zero_sha_state() -> native.crypto_hash_sha256_state {
+    return native.crypto_hash_sha256_state {
+        state: [0, 0, 0, 0, 0, 0, 0, 0],
+        count: 0,
+        buf: [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+    };
+}
+
+pub fn hmac_sha256(key: byte_view, data: byte_view) -> Result<Digest, Error> {
+    var state = native.crypto_auth_hmacsha256_state {
+        ictx: zero_sha_state(),
+        octx: zero_sha_state(),
+    };
+    var hash = Digest { bytes: zero_digest() };
+    let initialized = unsafe {
+        native.crypto_auth_hmacsha256_init(
+            &raw mut state,
+            bytes_pointer(key),
+            key.len() as native.size_t,
+        )
+    };
+    if initialized != 0 {
+        return Err(Error.InvalidLength);
+    }
+    unsafe {
+        native.crypto_auth_hmacsha256_update(
+            &raw mut state,
+            bytes_pointer(data),
+            data.len() as c_ulonglong,
+        );
+    }
+    let finished = unsafe {
+        native.crypto_auth_hmacsha256_final(&raw mut state, &raw mut hash.bytes[0])
+    };
+    if finished != 0 {
+        return Err(Error.InvalidLength);
+    }
+    return Ok(hash);
+}
+
+pub fn generic_hash(
+    data: byte_view,
+    key: byte_view,
+    out_size: usize,
+) -> Result<Digest, Error> {
+    if out_size < 16 || out_size > 32 {
+        return Err(Error.InvalidLength);
+    }
+    var hash = Digest { bytes: zero_digest() };
+    let status = unsafe {
+        native.crypto_generichash(
+            &raw mut hash.bytes[0],
+            out_size as native.size_t,
+            bytes_pointer(data),
+            data.len() as c_ulonglong,
+            bytes_pointer(key),
+            key.len() as native.size_t,
+        )
+    };
+    if status != 0 {
+        return Err(Error.InvalidLength);
+    }
+    return Ok(hash);
+}
+
+pub const SECRETBOX_KEY_BYTES: usize = 32;
+
+pub const SECRETBOX_NONCE_BYTES: usize = 24;
+
+pub const SECRETBOX_MAC_BYTES: usize = 16;
+
+pub fn secretbox_seal(
+    message: byte_view,
+    nonce: byte_view,
+    key: byte_view,
+    out: slice_mut<u8>,
+) -> Result<usize, Error> {
+    if nonce.len() != SECRETBOX_NONCE_BYTES || key.len() != SECRETBOX_KEY_BYTES {
+        return Err(Error.InvalidLength);
+    }
+    let needed = message.len() + SECRETBOX_MAC_BYTES;
+    if out.len() < needed {
+        return Err(Error.TooSmall);
+    }
+    let status = unsafe {
+        native.crypto_secretbox_easy(
+            &raw mut out[0],
+            bytes_pointer(message),
+            message.len() as c_ulonglong,
+            bytes_pointer(nonce),
+            bytes_pointer(key),
+        )
+    };
+    if status != 0 {
+        return Err(Error.InvalidLength);
+    }
+    return Ok(needed);
+}
+
+pub fn secretbox_open(
+    ciphertext: byte_view,
+    nonce: byte_view,
+    key: byte_view,
+    out: slice_mut<u8>,
+) -> Result<usize, Error> {
+    if nonce.len() != SECRETBOX_NONCE_BYTES || key.len() != SECRETBOX_KEY_BYTES {
+        return Err(Error.InvalidLength);
+    }
+    if ciphertext.len() < SECRETBOX_MAC_BYTES {
+        return Err(Error.AuthenticationFailed);
+    }
+    let plain_length = ciphertext.len() - SECRETBOX_MAC_BYTES;
+    if out.len() < plain_length {
+        return Err(Error.TooSmall);
+    }
+    var scratch: u8 = 0;
+    var destination: raw<u8> = &raw mut scratch;
+    if plain_length > 0 {
+        destination = &raw mut out[0];
+    }
+    let status = unsafe {
+        native.crypto_secretbox_open_easy(
+            destination,
+            bytes_pointer(ciphertext),
+            ciphertext.len() as c_ulonglong,
+            bytes_pointer(nonce),
+            bytes_pointer(key),
+        )
+    };
+    if status != 0 {
+        return Err(Error.AuthenticationFailed);
+    }
+    return Ok(plain_length);
+}
+
+pub fn auth_verify(tag: byte_view, message: byte_view, key: byte_view) -> bool {
+    if tag.len() != 32 {
+        return false;
+    }
+    let expected = match hmac_sha256(key, message) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    return constant_time_eq(expected.as_bytes(), tag);
+}

@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libsodium-dev libgnutls28-dev zstd curl
+      - name: Build BLAKE3
+        run: |
+          git clone --depth 1 --branch 1.8.3 https://github.com/BLAKE3-team/BLAKE3.git /tmp/blake3
+          cmake -S /tmp/blake3/c -B /tmp/blake3/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          cmake --build /tmp/blake3/build
+          sudo cmake --install /tmp/blake3/build
+          sudo ldconfig
+      - name: Fetch Mosaic compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$HOME/mosaic"
+          gh release download --repo SimaoMoreira5228/mosaic --pattern 'mosaic-*-x86_64-linux-gnu.tar.zst' --dir "$HOME/mosaic"
+          tar --zstd -xf "$HOME/mosaic"/mosaic-*.tar.zst -C "$HOME/mosaic"
+          echo "$HOME/mosaic/bin" >> "$GITHUB_PATH"
+      - name: Test
+        run: ./scripts/test.sh

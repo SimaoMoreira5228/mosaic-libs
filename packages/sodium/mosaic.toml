@@ -1,0 +1,8 @@
+[package]
+name = "sodium"
+version = "0.1.0"
+sources = ["src"]
+
+[c.native]
+headers = ["sodium.h"]
+link_flags = ["-lsodium"]

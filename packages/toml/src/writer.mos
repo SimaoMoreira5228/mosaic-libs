@@ -1,0 +1,281 @@
+module toml.writer;
+
+import serde;
+import std.alloc.string;
+import std.core.alloc;
+import std.core.result;
+import std.core.str;
+import toml;
+
+const MAX_DEPTH: usize = 64;
+
+const FIRST: u8 = 0;
+
+const HAS_VALUE: u8 = 1;
+
+pub struct Writer<A: alloc.Allocator + Copy> {
+    out: string.String<A>;
+    stack: u8[64];
+    depth: usize;
+    in_map: bool;
+    expect_value: bool;
+}
+
+fn zero_stack() -> u8[64] {
+    return [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}
+
+fn is_bare_key(name: string_view) -> bool {
+    if name.len() == 0 {
+        return false;
+    }
+    var index: usize = 0;
+    while index < name.len() {
+        let byte = name[index];
+        let valid = (byte >= 65 && byte <= 90)
+            || (byte >= 97 && byte <= 122)
+            || (byte >= 48 && byte <= 57)
+            || byte == 95
+            || byte == 45;
+        if !valid {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
+extend<A: alloc.Allocator + Copy> Writer<A> {
+    pub static fn new_in(allocator: A) -> Writer<A> {
+        return Writer {
+            out: string.String.new_in(allocator),
+            stack: zero_stack(),
+            depth: 0,
+            in_map: false,
+            expect_value: false,
+        };
+    }
+
+    pub fn as_str(&self) -> string_view {
+        return self.out.as_str();
+    }
+
+    pub fn into_string(self) -> string.String<A> {
+        let Writer {
+            out,
+            stack: ignored_stack,
+            depth: ignored_depth,
+            in_map: ignored_map,
+            expect_value: ignored_expect,
+        } = self;
+        return out;
+    }
+
+    fn write_byte(&mut self, byte: u8) -> Result<void, serde.Error> {
+        if self.out.try_push_byte(byte).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        return Ok();
+    }
+
+    fn write_text(&mut self, text: string_view) -> Result<void, serde.Error> {
+        if self.out.try_push_str(text).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        return Ok();
+    }
+
+    fn finish_value(&mut self) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return self.write_byte(10);
+        }
+        return Ok();
+    }
+
+    fn before_value(&mut self) -> Result<void, serde.Error> {
+        if self.expect_value {
+            self.expect_value = false;
+            return Ok();
+        }
+        if self.depth == 0 {
+            return Err(serde.Error.Unsupported);
+        }
+        let top = self.depth - 1;
+        if self.stack[top] == HAS_VALUE {
+            try self.write_byte(COMMA_BYTE);
+        }
+        self.stack[top] = HAS_VALUE;
+        return Ok();
+    }
+}
+
+const COMMA_BYTE: u8 = 44;
+
+extend<A: alloc.Allocator + Copy> Writer<A> : serde.Serializer {
+    pub fn write_null(&mut self) -> Result<void, serde.Error> {
+        return Err(serde.Error.Unsupported);
+    }
+
+    pub fn write_bool(&mut self, value: bool) -> Result<void, serde.Error> {
+        try self.before_value();
+        if value {
+            try self.write_text("true");
+        } else {
+            try self.write_text("false");
+        }
+        return self.finish_value();
+    }
+
+    pub fn write_i64(&mut self, value: i64) -> Result<void, serde.Error> {
+        try self.before_value();
+        try serde.push_i64(&mut self.out, value);
+        return self.finish_value();
+    }
+
+    pub fn write_u64(&mut self, value: u64) -> Result<void, serde.Error> {
+        if value > i64.max_value() as u64 {
+            return Err(serde.Error.Unsupported);
+        }
+        try self.before_value();
+        try serde.push_u64(&mut self.out, value);
+        return self.finish_value();
+    }
+
+    pub fn write_string(&mut self, value: string_view) -> Result<void, serde.Error> {
+        try self.before_value();
+        try serde.push_escaped_string(&mut self.out, value, 34);
+        return self.finish_value();
+    }
+
+    pub fn begin_seq(&mut self) -> Result<void, serde.Error> {
+        try self.before_value();
+        if self.depth >= MAX_DEPTH {
+            return Err(serde.Error.TooDeep);
+        }
+        try self.write_byte(91);
+        self.stack[self.depth] = FIRST;
+        self.depth += 1;
+        return Ok();
+    }
+
+    pub fn end_seq(&mut self) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return Err(serde.Error.Unsupported);
+        }
+        self.depth -= 1;
+        try self.write_byte(93);
+        return self.finish_value();
+    }
+
+    pub fn begin_map(&mut self) -> Result<void, serde.Error> {
+        if self.depth != 0 || self.in_map || self.expect_value {
+            return Err(serde.Error.Unsupported);
+        }
+        self.in_map = true;
+        return Ok();
+    }
+
+    pub fn write_key(&mut self, name: string_view) -> Result<void, serde.Error> {
+        if !self.in_map || self.depth != 0 || self.expect_value {
+            return Err(serde.Error.Unsupported);
+        }
+        if is_bare_key(name) {
+            try self.write_text(name);
+        } else {
+            try serde.push_escaped_string(&mut self.out, name, 34);
+        }
+        try self.write_text(" = ");
+        self.expect_value = true;
+        return Ok();
+    }
+
+    pub fn end_map(&mut self) -> Result<void, serde.Error> {
+        if !self.in_map || self.depth != 0 || self.expect_value {
+            return Err(serde.Error.Unsupported);
+        }
+        self.in_map = false;
+        return Ok();
+    }
+}
+
+pub fn stringify<A: alloc.Allocator + Copy>(
+    document: &toml.Document<A>,
+    allocator: A,
+) -> Result<string.String<A>, serde.Error> {
+    var writer = Writer.new_in(allocator);
+    try writer.begin_map();
+    var index: usize = 0;
+    while index < document.entries.len() {
+        let entry = document.entries.get(index).unwrap();
+        try writer.write_key(entry.key.as_str());
+        try entry.value.serialize(&mut writer);
+        index += 1;
+    }
+    try writer.end_map();
+    return Ok(writer.into_string());
+}

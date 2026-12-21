@@ -1,0 +1,87 @@
+module tests.http_test;
+
+import http;
+import std.alloc.bump;
+import std.alloc.tracking;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.testing;
+
+fn expect_bytes(actual: byte_view, expected: string_view) {
+    let bytes = expected.as_bytes();
+    testing.expect_eq(actual.len(), bytes.len());
+    var index: usize = 0;
+    while index < actual.len() {
+        testing.expect_eq(actual[index], bytes[index]);
+        index += 1;
+    }
+}
+
+test "http parses request and headers" {
+    let raw = "POST /items?x=1 HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
+    let parsed = testing.expect_ok(http.parse_request(raw.as_bytes()));
+    let request = parsed.request;
+    expect_bytes(request.method, "POST");
+    expect_bytes(request.target, "/items?x=1");
+    expect_bytes(request.header("content-type").unwrap(), "text/plain");
+    expect_bytes(request.header("Content-Length").unwrap(), "5");
+    expect_bytes(request.body, "hello");
+    testing.expect_eq(parsed.consumed, raw.len());
+    testing.expect(request.header("missing").is_none());
+    let target = request.split_target();
+    expect_bytes(target.path, "/items");
+    expect_bytes(target.query, "x=1");
+}
+
+test "http parses response and encodes messages" {
+    let raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nhi";
+    let parsed = testing.expect_ok(http.parse_response(raw.as_bytes()));
+    testing.expect_eq(parsed.response.status, 200);
+    expect_bytes(parsed.response.reason, "OK");
+    expect_bytes(parsed.response.body, "hi");
+    expect_bytes(parsed.response.header("content-type").unwrap(), "text/plain");
+
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
+    let allocator = tracking.share(&tracker);
+    let encoded = testing.expect_ok(
+        http.encode_request(
+            allocator,
+            "GET",
+            "/",
+            "example.test",
+            "",
+            "".as_bytes(),
+        ),
+    );
+    let encoded_bytes = unsafe {
+        byte_view.from_parts(encoded.as_pointer(), encoded.len())
+    };
+    let reparsed = testing.expect_ok(http.parse_request(encoded_bytes));
+    expect_bytes(reparsed.request.method, "GET");
+    expect_bytes(reparsed.request.target, "/");
+    expect_bytes(reparsed.request.header("host").unwrap(), "example.test");
+
+    let encoded_response = testing.expect_ok(
+        http.encode_response(allocator, 201, "Created", "application/json", "{}".as_bytes()),
+    );
+    let response_bytes = unsafe {
+        byte_view.from_parts(encoded_response.as_pointer(), encoded_response.len())
+    };
+    let response = testing.expect_ok(http.parse_response(response_bytes));
+    testing.expect_eq(response.response.status, 201);
+    expect_bytes(response.response.body, "{}");
+}
+
+test "http rejects bad messages" {
+    testing.expect(http.parse_request("GET /".as_bytes()).is_err());
+    testing.expect(http.parse_request("GET / HTTP/2.0\r\n\r\n".as_bytes()).is_err());
+    testing.expect(http.parse_request("GET / HTTP/1.1\r\nBad Header\r\n\r\n".as_bytes()).is_err());
+    testing.expect(
+        http.parse_request("POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nab".as_bytes()).is_err(),
+    );
+}

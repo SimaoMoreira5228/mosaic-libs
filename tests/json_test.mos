@@ -1,0 +1,69 @@
+module tests.json_test;
+
+import json;
+import json.parser;
+import json.writer;
+import serde;
+import std.alloc.bump;
+import std.alloc.tracking;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+import std.testing;
+
+const SAMPLE: string_view = "{\"name\":\"mosaic\",\"emoji\":\"\\u263A\",\"pair\":\"\\uD83D\\uDE00\",\"n\":-42,\"big\":18446744073709551615,\"ok\":true,\"none\":null,\"list\":[1,2,3]}";
+
+test "json parses values and escapes" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 8192));
+    {
+        let allocator = tracking.share(&tracker);
+        let document = testing.expect_ok(parser.parse(SAMPLE, allocator));
+
+        testing.expect_eq(document.get("name").unwrap().as_str().unwrap(), "mosaic");
+        let emoji = document.get("emoji").unwrap().as_str().unwrap();
+        testing.expect_eq(emoji.len(), 3);
+        testing.expect_eq(emoji[0], 226);
+        testing.expect_eq(emoji[1], 152);
+        testing.expect_eq(emoji[2], 186);
+        testing.expect_eq(document.get("n").unwrap().as_i64().unwrap(), -42);
+        testing.expect_eq(document.get("big").unwrap().as_u64().unwrap(), u64.max_value());
+        testing.expect(document.get("ok").unwrap().as_bool().unwrap());
+        testing.expect(document.get("none").unwrap().is_null());
+        testing.expect_eq(document.get("list").unwrap().len(), 3);
+        testing.expect_eq(document.get("list").unwrap().at(2).unwrap().as_i64().unwrap(), 3);
+
+        let encoded = testing.expect_ok(writer.stringify(&document, allocator));
+        testing.expect(encoded.as_str().starts_with("{\"name\":\"mosaic\""));
+        testing.expect(encoded.as_str().contains("\"emoji\""));
+        let reparsed = testing.expect_ok(parser.parse(encoded.as_str(), allocator));
+        testing.expect_eq(reparsed.get("name").unwrap().as_str().unwrap(), "mosaic");
+
+        let tricky: string_view = "line\nquote\"slash\\";
+        let encoded_tricky = testing.expect_ok(writer.stringify(&tricky, allocator));
+        let decoded_tricky = testing.expect_ok(parser.parse(encoded_tricky.as_str(), allocator));
+        testing.expect_eq(decoded_tricky.as_str().unwrap(), tricky);
+    }
+    testing.expect_eq(tracker.live_blocks(), 0);
+}
+
+test "json rejects malformed input" {
+    var storage = [
+        testing.ZERO_KILOBYTE,
+        testing.ZERO_KILOBYTE,
+    ];
+    var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
+    let allocator = tracking.share(&tracker);
+    let error = testing.expect_err(parser.parse("{\"a\": }", allocator));
+    testing.expect_eq(error, serde.Error.UnexpectedByte(6));
+    testing.expect(parser.parse("[1,2", allocator).is_err());
+}

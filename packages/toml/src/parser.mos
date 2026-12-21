@@ -1,0 +1,527 @@
+module toml.parser;
+
+import serde;
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+import toml;
+
+const MAX_DEPTH: usize = 64;
+
+const QUOTE: u8 = 34;
+
+const APOSTROPHE: u8 = 39;
+
+const BACKSLASH: u8 = 92;
+
+const COMMA: u8 = 44;
+
+const EQUALS: u8 = 61;
+
+const OPEN_BRACKET: u8 = 91;
+
+const CLOSE_BRACKET: u8 = 93;
+
+const OPEN_BRACE: u8 = 123;
+
+const HASH: u8 = 35;
+
+struct Cursor : Copy {
+    source: string_view;
+    position: usize;
+}
+
+struct KeyStep<A: alloc.Allocator + Copy> {
+    key: string.String<A>;
+    rest: Cursor;
+}
+
+struct ValueStep<A: alloc.Allocator + Copy> {
+    value: toml.Value<A>;
+    rest: Cursor;
+}
+
+extend Cursor {
+    fn peek(self) -> Option<u8> {
+        return self.source.byte_at(self.position);
+    }
+
+    fn advance(self, count: usize) -> Cursor {
+        return Cursor { source: self.source, position: self.position + count };
+    }
+
+    fn skip_inline(self) -> Cursor {
+        var cursor = self;
+        while true {
+            let byte = match cursor.peek() {
+                Some(value) => value,
+                None => return cursor,
+            };
+            if byte != 32 && byte != 9 {
+                return cursor;
+            }
+            cursor = cursor.advance(1);
+        }
+        return cursor;
+    }
+
+    fn skip_comment(self) -> Cursor {
+        var cursor = self;
+        if cursor.peek() != Some(HASH) {
+            return cursor;
+        }
+        while true {
+            let byte = match cursor.peek() {
+                Some(value) => value,
+                None => return cursor,
+            };
+            if byte == 10 || byte == 13 {
+                return cursor;
+            }
+            cursor = cursor.advance(1);
+        }
+        return cursor;
+    }
+
+    fn skip_trivia(self) -> Cursor {
+        var cursor = self;
+        while true {
+            cursor = cursor.skip_inline();
+            let byte = match cursor.peek() {
+                Some(value) => value,
+                None => return cursor,
+            };
+            if byte == 10 || byte == 13 {
+                cursor = cursor.advance(1);
+                continue;
+            }
+            if byte == HASH {
+                cursor = cursor.skip_comment();
+                continue;
+            }
+            return cursor;
+        }
+        return cursor;
+    }
+
+    fn expect(self, byte: u8) -> Result<Cursor, serde.Error> {
+        let found = match self.peek() {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if found != byte {
+            return Err(serde.Error.UnexpectedByte(self.position));
+        }
+        return Ok(self.advance(1));
+    }
+}
+
+fn hex_digit(byte: u8) -> Option<u32> {
+    if byte >= 48 && byte <= 57 {
+        return Some((byte - 48) as u32);
+    }
+    if byte >= 97 && byte <= 102 {
+        return Some((byte - 97 + 10) as u32);
+    }
+    if byte >= 65 && byte <= 70 {
+        return Some((byte - 65 + 10) as u32);
+    }
+    return None;
+}
+
+fn parse_hex4(source: string_view, position: usize) -> Option<u32> {
+    if position + 4 > source.len() {
+        return None;
+    }
+    var value: u32 = 0;
+    var index: usize = 0;
+    while index < 4 {
+        let digit = match hex_digit(source[position + index]) {
+            Some(found) => found,
+            None => return None,
+        };
+        value = (value << 4) | digit;
+        index += 1;
+    }
+    return Some(value);
+}
+
+fn push_scalar<A: alloc.Allocator + Copy>(
+    text: &mut string.String<A>,
+    scalar: u32,
+    position: usize,
+) -> Result<void, serde.Error> {
+    if scalar > 1114111 || (scalar >= 55296 && scalar <= 57343) {
+        return Err(serde.Error.InvalidUtf8(position));
+    }
+    var encoded: u8[4] = [0, 0, 0, 0];
+    var count: usize = 0;
+    if scalar < 128 {
+        encoded[0] = scalar as u8;
+        count = 1;
+    } else if scalar < 2048 {
+        encoded[0] = 192 | ((scalar >> 6) as u8);
+        encoded[1] = 128 | ((scalar & 63) as u8);
+        count = 2;
+    } else if scalar < 65536 {
+        encoded[0] = 224 | ((scalar >> 12) as u8);
+        encoded[1] = 128 | (((scalar >> 6) & 63) as u8);
+        encoded[2] = 128 | (scalar & 63) as u8;
+        count = 3;
+    } else {
+        encoded[0] = 240 | ((scalar >> 18) as u8);
+        encoded[1] = 128 | (((scalar >> 12) & 63) as u8);
+        encoded[2] = 128 | (((scalar >> 6) & 63) as u8);
+        encoded[3] = 128 | (scalar & 63) as u8;
+        count = 4;
+    }
+    let view = unsafe { string_view.from_parts(&raw mut encoded[0] as raw<u8>, count) };
+    if text.try_push_str(view).is_err() {
+        return Err(serde.Error.InvalidUtf8(position));
+    }
+    return Ok();
+}
+
+fn parse_basic_string<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+) -> Result<KeyStep<A>, serde.Error> {
+    let opened = try cursor.expect(QUOTE);
+    var text = string.String.new_in(allocator);
+    var position = opened.position;
+    while true {
+        let byte = match opened.source.byte_at(position) {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == QUOTE {
+            let rest = Cursor { source: opened.source, position: position + 1 };
+            return Ok(KeyStep { key: text, rest: rest });
+        }
+        if byte < 32 && byte != 9 {
+            return Err(serde.Error.InvalidEscape(position));
+        }
+        if byte != BACKSLASH {
+            let start = position;
+            while position < opened.source.len() {
+                let current = opened.source[position];
+                if current == QUOTE || current == BACKSLASH || (current < 32 && current != 9) {
+                    break;
+                }
+                position += 1;
+            }
+            if text.try_push_str(opened.source[start:position]).is_err() {
+                return Err(serde.Error.OutOfMemory);
+            }
+            continue;
+        }
+        let escape_position = position;
+        position += 1;
+        let escaped = match opened.source.byte_at(position) {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if escaped == 117 || escaped == 85 {
+            let width: usize = if escaped == 117 { 4 } else { 8 };
+            if position + 1 + width > opened.source.len() {
+                return Err(serde.Error.InvalidEscape(escape_position));
+            }
+            var scalar: u32 = 0;
+            var digit_index: usize = 0;
+            while digit_index < width {
+                let digit = match hex_digit(opened.source[position + 1 + digit_index]) {
+                    Some(value) => value,
+                    None => return Err(serde.Error.InvalidEscape(escape_position)),
+                };
+                scalar = (scalar << 4) | digit;
+                digit_index += 1;
+            }
+            position += width + 1;
+            try push_scalar(&mut text, scalar, escape_position);
+            continue;
+        }
+        var decoded: u8 = 0;
+        if escaped == 34 {
+            decoded = 34;
+        } else if escaped == 92 {
+            decoded = 92;
+        } else if escaped == 98 {
+            decoded = 8;
+        } else if escaped == 102 {
+            decoded = 12;
+        } else if escaped == 110 {
+            decoded = 10;
+        } else if escaped == 114 {
+            decoded = 13;
+        } else if escaped == 116 {
+            decoded = 9;
+        } else {
+            return Err(serde.Error.InvalidEscape(escape_position));
+        }
+        if text.try_push_byte(decoded).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        position += 1;
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_literal_string<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+) -> Result<KeyStep<A>, serde.Error> {
+    let opened = try cursor.expect(APOSTROPHE);
+    var text = string.String.new_in(allocator);
+    var position = opened.position;
+    while position < opened.source.len() {
+        if opened.source[position] == APOSTROPHE {
+            let rest = Cursor { source: opened.source, position: position + 1 };
+            return Ok(KeyStep { key: text, rest: rest });
+        }
+        let start = position;
+        while position < opened.source.len() && opened.source[position] != APOSTROPHE {
+            position += 1;
+        }
+        if text.try_push_str(opened.source[start:position]).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_key<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+) -> Result<KeyStep<A>, serde.Error> {
+    var current = cursor.skip_inline();
+    var text = string.String.new_in(allocator);
+    while true {
+        current = current.skip_inline();
+        let byte = match current.peek() {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == EQUALS || byte == CLOSE_BRACKET || byte == 10 || byte == 13 || byte == HASH {
+            break;
+        }
+        if byte == QUOTE {
+            let part = try parse_basic_string(current, allocator);
+            if text.try_push_str(part.key.as_str()).is_err() {
+                return Err(serde.Error.OutOfMemory);
+            }
+            current = part.rest;
+            continue;
+        }
+        if byte == APOSTROPHE {
+            let part = try parse_literal_string(current, allocator);
+            if text.try_push_str(part.key.as_str()).is_err() {
+                return Err(serde.Error.OutOfMemory);
+            }
+            current = part.rest;
+            continue;
+        }
+        let valid = (byte >= 65 && byte <= 90)
+            || (byte >= 97 && byte <= 122)
+            || (byte >= 48 && byte <= 57)
+            || byte == 95
+            || byte == 45
+            || byte == 46;
+        if !valid {
+            return Err(serde.Error.UnexpectedByte(current.position));
+        }
+        if text.try_push_byte(byte).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        current = current.advance(1);
+    }
+    if text.is_empty() {
+        return Err(serde.Error.UnexpectedByte(current.position));
+    }
+    return Ok(KeyStep { key: text, rest: current });
+}
+
+fn take_literal(cursor: Cursor, word: string_view) -> Result<Cursor, serde.Error> {
+    var current = cursor;
+    var index: usize = 0;
+    while index < word.len() {
+        current = try current.expect(word[index]);
+        index += 1;
+    }
+    return Ok(current);
+}
+
+fn parse_number<A: alloc.Allocator + Copy>(cursor: Cursor) -> Result<ValueStep<A>, serde.Error> {
+    let start = cursor.position;
+    var position = start;
+    while position < cursor.source.len() {
+        let byte = cursor.source[position];
+        let delimiter = byte == 32
+            || byte == 9
+            || byte == 10
+            || byte == 13
+            || byte == COMMA
+            || byte == CLOSE_BRACKET
+            || byte == HASH;
+        if delimiter {
+            break;
+        }
+        position += 1;
+    }
+    if position == start {
+        return Err(serde.Error.InvalidNumber(start));
+    }
+    var token = cursor.source[start:position];
+    if token.len() > 0 && token[0] == 43 {
+        token = token[1:];
+    }
+    let number = match token.parse_i64() {
+        Some(value) => value,
+        None => return Err(serde.Error.InvalidNumber(start)),
+    };
+    let rest = Cursor { source: cursor.source, position: position };
+    let value: toml.Value<A> = toml.Value.Int(number);
+    return Ok(ValueStep { value: value, rest: rest });
+}
+
+fn parse_array<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+    depth: usize,
+) -> Result<ValueStep<A>, serde.Error> {
+    var rest = try cursor.expect(OPEN_BRACKET);
+    var items: vec.Vec<toml.Value<A>, A> = vec.Vec.new_in(allocator);
+    while true {
+        rest = rest.skip_trivia();
+        let byte = match rest.peek() {
+            Some(value) => value,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if byte == CLOSE_BRACKET {
+            let value: toml.Value<A> = toml.Value.Array(items);
+            return Ok(ValueStep { value: value, rest: rest.advance(1) });
+        }
+        let element = try parse_value(rest, allocator, depth + 1);
+        let ValueStep { value, rest: after } = element;
+        if items.try_push(value).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        let separator = after.skip_trivia();
+        let next = match separator.peek() {
+            Some(found) => found,
+            None => return Err(serde.Error.EndOfInput),
+        };
+        if next == COMMA {
+            rest = separator.advance(1);
+            continue;
+        }
+        if next == CLOSE_BRACKET {
+            let array: toml.Value<A> = toml.Value.Array(items);
+            return Ok(ValueStep { value: array, rest: separator.advance(1) });
+        }
+        return Err(serde.Error.UnexpectedByte(separator.position));
+    }
+    return Err(serde.Error.EndOfInput);
+}
+
+fn parse_value<A: alloc.Allocator + Copy>(
+    cursor: Cursor,
+    allocator: A,
+    depth: usize,
+) -> Result<ValueStep<A>, serde.Error> {
+    if depth > MAX_DEPTH {
+        return Err(serde.Error.TooDeep);
+    }
+    let start = cursor.skip_inline();
+    let byte = match start.peek() {
+        Some(value) => value,
+        None => return Err(serde.Error.InvalidNumber(start.position)),
+    };
+    if byte == QUOTE {
+        let step = try parse_basic_string(start, allocator);
+        let KeyStep { key: text, rest } = step;
+        let value: toml.Value<A> = toml.Value.String(text);
+        return Ok(ValueStep { value: value, rest: rest });
+    }
+    if byte == APOSTROPHE {
+        let step = try parse_literal_string(start, allocator);
+        let KeyStep { key: text, rest } = step;
+        let value: toml.Value<A> = toml.Value.String(text);
+        return Ok(ValueStep { value: value, rest: rest });
+    }
+    if byte == OPEN_BRACKET {
+        return parse_array(start, allocator, depth);
+    }
+    if byte == 116 {
+        let rest = try take_literal(start, "true");
+        let value: toml.Value<A> = toml.Value.Bool(true);
+        return Ok(ValueStep { value: value, rest: rest });
+    }
+    if byte == 102 {
+        let rest = try take_literal(start, "false");
+        let value: toml.Value<A> = toml.Value.Bool(false);
+        return Ok(ValueStep { value: value, rest: rest });
+    }
+    return parse_number(start);
+}
+
+pub fn parse<A: alloc.Allocator + Copy>(
+    input: string_view,
+    allocator: A,
+) -> Result<toml.Document<A>, serde.Error> {
+    if !bytes.is_utf8(input.as_bytes()) {
+        return Err(serde.Error.InvalidUtf8(0));
+    }
+    var current = Cursor { source: input, position: 0 };
+    var entries: vec.Vec<toml.Entry<A>, A> = vec.Vec.new_in(allocator);
+    var prefix = string.String.new_in(allocator);
+    while true {
+        current = current.skip_trivia();
+        let byte = match current.peek() {
+            Some(value) => value,
+            None => break,
+        };
+        if byte == OPEN_BRACKET {
+            let header_start = current.advance(1);
+            let header = try parse_key(header_start, allocator);
+            let KeyStep { key: header_key, rest: header_rest } = header;
+            let after_header = try header_rest.skip_inline().expect(CLOSE_BRACKET);
+            prefix = header_key;
+            current = after_header;
+            continue;
+        }
+        let key_step = try parse_key(current, allocator);
+        let KeyStep { key: key_text, rest: key_rest } = key_step;
+        let after_equals = try key_rest.skip_inline().expect(EQUALS);
+        let value_step = try parse_value(after_equals.skip_inline(), allocator, 0);
+        let ValueStep { value, rest: value_rest } = value_step;
+        let line_end = value_rest.skip_inline();
+        let trailing = line_end.peek();
+        if trailing != None
+            && trailing != Some(10)
+            && trailing != Some(13)
+            && trailing != Some(HASH)
+        {
+            return Err(serde.Error.UnexpectedByte(line_end.position));
+        }
+        var full_key: string.String<A> = string.String.new_in(allocator);
+        if prefix.len() > 0 {
+            if full_key.try_push_str(prefix.as_str()).is_err()
+                || full_key.try_push_byte(46).is_err()
+                || full_key.try_push_str(key_text.as_str()).is_err()
+            {
+                return Err(serde.Error.OutOfMemory);
+            }
+        } else {
+            full_key = key_text;
+        }
+        let entry = toml.Entry { key: full_key, value: value };
+        if entries.try_push(entry).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        current = line_end;
+    }
+    return Ok(toml.Document { entries: entries });
+}

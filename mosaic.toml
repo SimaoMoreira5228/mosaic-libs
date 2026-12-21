@@ -1,0 +1,13 @@
+[package]
+name = "mosaic_libs"
+version = "0.1.0"
+sources = ["tests"]
+
+[dependencies]
+serde = { path = "packages/serde" }
+json = { path = "packages/json" }
+toml = { path = "packages/toml" }
+crypto = { path = "packages/crypto" }
+sodium = { path = "packages/sodium" }
+tls = { path = "packages/tls" }
+http = { path = "packages/http" }

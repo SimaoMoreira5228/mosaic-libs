@@ -1,0 +1,97 @@
+module tests.blake3_test;
+
+import crypto;
+import crypto.blake3;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+import std.testing;
+
+fn expect_hex(digest: crypto.Digest, expected: string_view) {
+    var encoded: u8[64] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let sink = &mut encoded;
+    let count = testing.expect_some(crypto.hex_encode(digest.as_bytes(), sink[:]));
+    testing.expect_eq(count, 64);
+    let actual = unsafe { string_view.from_parts(&encoded[0] as raw<u8>, count) };
+    testing.expect_eq(actual, expected);
+}
+
+test "blake3 empty vector" {
+    expect_hex(
+        blake3.hash("".as_bytes()),
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    );
+}
+
+test "blake3 abc vector" {
+    expect_hex(
+        blake3.hash("abc".as_bytes()),
+        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+    );
+}

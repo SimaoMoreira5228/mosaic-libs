@@ -1,0 +1,280 @@
+module tests.sodium_test;
+
+import sodium;
+import std.core.bytes;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+import std.testing;
+
+fn expect_hex(digest: sodium.Digest, expected: string_view) {
+    var encoded: u8[64] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let sink = &mut encoded;
+    var position: usize = 0;
+    let bytes = digest.as_bytes();
+    while position < bytes.len() {
+        let value = bytes[position];
+        sink[position * 2] = "0123456789abcdef"[(value >> 4) as usize];
+        sink[position * 2 + 1] = "0123456789abcdef"[(value & 15) as usize];
+        position += 1;
+    }
+    let actual = unsafe { string_view.from_parts(&encoded[0] as raw<u8>, 64) };
+    testing.expect_eq(actual, expected);
+}
+
+test "sodium sha256 and hmac" {
+    testing.expect_ok(sodium.init());
+    expect_hex(
+        sodium.sha256("".as_bytes()),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+    expect_hex(
+        sodium.sha256("abc".as_bytes()),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    expect_hex(
+        testing.expect_ok(
+            sodium.hmac_sha256(
+                "key".as_bytes(),
+                "The quick brown fox jumps over the lazy dog".as_bytes(),
+            ),
+        ),
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    );
+}
+
+test "sodium secretbox and verify" {
+    testing.expect_ok(sodium.init());
+    var nonce: u8[24] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var key: u8[32] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    var index: usize = 0;
+    while index < 24 {
+        nonce[index] = index as u8;
+        index += 1;
+    }
+    index = 0;
+    while index < 32 {
+        key[index] = (index + 1) as u8;
+        index += 1;
+    }
+
+    var ciphertext: u8[32] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let cipher_sink = &mut ciphertext;
+    let sealed = testing.expect_ok(
+        sodium.secretbox_seal(
+            "hello".as_bytes(),
+            unsafe { byte_view.from_parts(&nonce[0] as raw<u8>, 24) },
+            unsafe { byte_view.from_parts(&key[0] as raw<u8>, 32) },
+            cipher_sink[:],
+        ),
+    );
+    testing.expect_eq(sealed, 21);
+
+    var plaintext: u8[16] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let plain_sink = &mut plaintext;
+    let opened = testing.expect_ok(
+        sodium.secretbox_open(
+            unsafe { byte_view.from_parts(&ciphertext[0] as raw<u8>, 21) },
+            unsafe { byte_view.from_parts(&nonce[0] as raw<u8>, 24) },
+            unsafe { byte_view.from_parts(&key[0] as raw<u8>, 32) },
+            plain_sink[:],
+        ),
+    );
+    testing.expect_eq(opened, 5);
+    let text = unsafe { string_view.from_parts(&plaintext[0] as raw<u8>, 5) };
+    testing.expect_eq(text, "hello");
+
+    let tag = testing.expect_ok(
+        sodium.hmac_sha256(
+            unsafe { byte_view.from_parts(&key[0] as raw<u8>, 32) },
+            "payload".as_bytes(),
+        ),
+    );
+    testing.expect(
+        sodium.auth_verify(
+            tag.as_bytes(),
+            "payload".as_bytes(),
+            unsafe { byte_view.from_parts(&key[0] as raw<u8>, 32) },
+        ),
+    );
+    testing.expect(
+        !sodium.auth_verify(
+            tag.as_bytes(),
+            "other".as_bytes(),
+            unsafe { byte_view.from_parts(&key[0] as raw<u8>, 32) },
+        ),
+    );
+}

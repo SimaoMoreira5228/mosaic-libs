@@ -1,0 +1,487 @@
+module http.client;
+
+import c "http_socket.h" as native;
+import http;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.bytes;
+import std.core.result;
+import std.core.str;
+
+pub enum Error : Copy, Eq {
+    ResolveFailed,
+    ConnectFailed,
+    InvalidUrl,
+    SendFailed,
+    ReceiveFailed,
+    InvalidResponse,
+    OutOfMemory,
+}
+
+pub struct Reply<A: alloc.Allocator + Copy> {
+    pub status: u16;
+    pub headers: vec.Vec<u8, A>;
+    pub body: vec.Vec<u8, A>;
+}
+
+pub type Descriptor = native.mosaic_http_fd;
+
+pub fn connect_tcp(host: byte_view, port: u16) -> Result<Descriptor, Error> {
+    if host.len() >= 256 {
+        return Err(Error.ResolveFailed);
+    }
+    var host_pointer: raw<c_char> = null;
+    if host.len() > 0 {
+        host_pointer = &host[0] as raw<u8> as raw<c_char>;
+    }
+    let descriptor = unsafe {
+        native.mosaic_http_tcp_connect(
+            host_pointer,
+            host.len() as native.size_t,
+            port as c_int,
+        )
+    };
+    if descriptor < 0 {
+        return Err(Error.ConnectFailed);
+    }
+    return Ok(descriptor);
+}
+
+fn close_fd(fd: Descriptor) {
+    unsafe { native.mosaic_http_close(fd); }
+}
+
+fn send_all(fd: Descriptor, data: byte_view) -> Result<void, Error> {
+    var offset: usize = 0;
+    while offset < data.len() {
+        let remaining = data[offset:data.len()];
+        let sent = unsafe {
+            native.mosaic_http_send(
+                fd,
+                &remaining[0] as raw<u8>,
+                remaining.len() as native.size_t,
+            )
+        };
+        if sent <= 0 {
+            return Err(Error.SendFailed);
+        }
+        offset += sent as usize;
+    }
+    return Ok();
+}
+
+fn read_reply<A: alloc.Allocator + Copy>(
+    fd: Descriptor,
+    allocator: A,
+) -> Result<Reply<A>, Error> {
+    var received: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+    var scratch: u8[256] = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    while true {
+        let count = unsafe {
+            native.mosaic_http_recv(
+                fd,
+                &raw mut scratch[0] as raw<u8>,
+                1024 as native.size_t,
+            )
+        };
+        if count < 0 {
+            return Err(Error.ReceiveFailed);
+        }
+        if count == 0 {
+            return Err(Error.InvalidResponse);
+        }
+        let chunk = unsafe { byte_view.from_parts(&raw mut scratch[0] as raw<u8>, count as usize) };
+        if received.try_push_bytes(chunk).is_err() {
+            return Err(Error.OutOfMemory);
+        }
+        let snapshot = unsafe { byte_view.from_parts(received.as_pointer(), received.len()) };
+        match http.parse_response(snapshot) {
+            Ok(parsed) => {
+                let response = parsed.response;
+                var headers: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                if headers.try_push_bytes(response.headers).is_err() {
+                    return Err(Error.OutOfMemory);
+                }
+                var body: vec.Vec<u8, A> = vec.Vec.new_in(allocator);
+                if body.try_push_bytes(response.body).is_err() {
+                    return Err(Error.OutOfMemory);
+                }
+                return Ok(Reply { status: response.status, headers: headers, body: body });
+            }
+            Err(http.Error.Incomplete) => continue,
+            Err(_) => return Err(Error.InvalidResponse),
+        }
+    }
+    return Err(Error.InvalidResponse);
+}
+
+struct Url : Copy {
+    host: byte_view;
+    port: u16;
+    path: byte_view;
+}
+
+fn parse_url(url: string_view) -> Result<Url, Error> {
+    let bytes = url.as_bytes();
+    if !bytes.starts_with("http://".as_bytes()) {
+        return Err(Error.InvalidUrl);
+    }
+    let rest = bytes[7:bytes.len()];
+    let slash = rest.find("/".as_bytes());
+    var authority = rest;
+    var path = "/".as_bytes();
+    match slash {
+        Some(position) => {
+            authority = rest[0:position];
+            path = rest[position:rest.len()];
+        }
+        None => {}
+    }
+    if authority.len() == 0 {
+        return Err(Error.InvalidUrl);
+    }
+    var host = authority;
+    var port: u16 = 80;
+    match authority.find(":".as_bytes()) {
+        Some(position) => {
+            if position == 0 || position + 1 >= authority.len() {
+                return Err(Error.InvalidUrl);
+            }
+            host = authority[0:position];
+            var value: usize = 0;
+            var index = position + 1;
+            while index < authority.len() {
+                let byte = authority[index];
+                if byte < 48 || byte > 57 {
+                    return Err(Error.InvalidUrl);
+                }
+                value = value * 10 + (byte - 48) as usize;
+                if value > 65535 {
+                    return Err(Error.InvalidUrl);
+                }
+                index += 1;
+            }
+            port = value as u16;
+        }
+        None => {}
+    }
+    return Ok(Url { host: host, port: port, path: path });
+}
+
+fn as_text(bytes: byte_view) -> string_view {
+    if bytes.len() == 0 {
+        return "";
+    }
+    return unsafe { string_view.from_parts(&bytes[0] as raw<u8>, bytes.len()) };
+}
+
+pub fn request<A: alloc.Allocator + Copy>(
+    allocator: A,
+    method: string_view,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<Reply<A>, Error> {
+    let target = try parse_url(url);
+    let descriptor = try connect_tcp(target.host, target.port);
+    let encoded = match http.encode_request(
+        allocator,
+        method,
+        as_text(target.path),
+        as_text(target.host),
+        content_type,
+        body,
+    ) {
+        Ok(value) => value,
+        Err(_) => {
+            close_fd(descriptor);
+            return Err(Error.OutOfMemory);
+        }
+    };
+    let request_bytes = unsafe {
+        byte_view.from_parts(encoded.as_pointer(), encoded.len())
+    };
+    match send_all(descriptor, request_bytes) {
+        Ok(_) => {}
+        Err(error) => {
+            close_fd(descriptor);
+            return Err(error);
+        }
+    }
+    let reply = read_reply(descriptor, allocator);
+    close_fd(descriptor);
+    return reply;
+}
+
+pub fn get<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+) -> Result<Reply<A>, Error> {
+    return request(allocator, "GET", url, "", "".as_bytes());
+}
+
+pub fn post<A: alloc.Allocator + Copy>(
+    allocator: A,
+    url: string_view,
+    content_type: string_view,
+    body: byte_view,
+) -> Result<Reply<A>, Error> {
+    return request(allocator, "POST", url, content_type, body);
+}

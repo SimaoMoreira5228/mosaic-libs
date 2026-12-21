@@ -1,0 +1,139 @@
+module json;
+
+import serde;
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+
+pub struct Member<A: alloc.Allocator + Copy> {
+    pub key: string.String<A>;
+    pub value: Value<A>;
+}
+
+pub enum Value<A: alloc.Allocator + Copy> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    String(string.String<A>),
+    Array(vec.Vec<Value<A>, A>),
+    Object(vec.Vec<Member<A>, A>),
+}
+
+extend<A: alloc.Allocator + Copy> Value<A> {
+    pub fn is_null(&self) -> bool {
+        return match self {
+            Value.Null => true,
+            _ => false,
+        };
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        return match self {
+            Value.Bool(value) => Some(*value),
+            _ => None,
+        };
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        return match self {
+            Value.Int(value) => Some(*value),
+            Value.Uint(value) => {
+                if *value <= i64.max_value() as u64 {
+                    Some(*value as i64)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+    }
+
+    pub fn as_u64(&self) -> Option<u64> {
+        return match self {
+            Value.Uint(value) => Some(*value),
+            Value.Int(value) => {
+                if *value >= 0 {
+                    Some(*value as u64)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+    }
+
+    pub fn as_str(&self) -> Option<string_view> {
+        return match self {
+            Value.String(text) => Some(text.as_str()),
+            _ => None,
+        };
+    }
+
+    pub fn len(&self) -> usize {
+        return match self {
+            Value.Array(items) => items.len(),
+            Value.Object(members) => members.len(),
+            _ => 0,
+        };
+    }
+
+    pub fn at(&self, index: usize) -> Option<&Value<A>> {
+        return match self {
+            Value.Array(items) => items.get(index),
+            _ => None,
+        };
+    }
+
+    pub fn get(&self, key: string_view) -> Option<&Value<A>> {
+        return match self {
+            Value.Object(members) => {
+                var index: usize = 0;
+                while index < members.len() {
+                    let member = members.get(index).unwrap();
+                    if member.key.as_str() == key {
+                        return Some(&member.value);
+                    }
+                    index += 1;
+                }
+                None
+            }
+            _ => None,
+        };
+    }
+}
+
+extend<A: alloc.Allocator + Copy> Value<A> : serde.Serialize {
+    pub fn serialize<S: serde.Serializer>(&self, serializer: &mut S) -> Result<void, serde.Error> {
+        return match self {
+            Value.Null => serializer.write_null(),
+            Value.Bool(value) => serializer.write_bool(*value),
+            Value.Int(value) => serializer.write_i64(*value),
+            Value.Uint(value) => serializer.write_u64(*value),
+            Value.String(text) => serializer.write_string(text.as_str()),
+            Value.Array(items) => {
+                try serializer.begin_seq();
+                var index: usize = 0;
+                while index < items.len() {
+                    try items.get(index).unwrap().serialize(serializer);
+                    index += 1;
+                }
+                return serializer.end_seq();
+            }
+            Value.Object(members) => {
+                try serializer.begin_map();
+                var index: usize = 0;
+                while index < members.len() {
+                    let member = members.get(index).unwrap();
+                    try serializer.write_key(member.key.as_str());
+                    try member.value.serialize(serializer);
+                    index += 1;
+                }
+                return serializer.end_map();
+            }
+        };
+    }
+}

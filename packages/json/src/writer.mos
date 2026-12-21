@@ -1,0 +1,234 @@
+module json.writer;
+
+import serde;
+import std.alloc.string;
+import std.core.alloc;
+import std.core.result;
+import std.core.str;
+
+const MAX_DEPTH: usize = 64;
+
+const FIRST: u8 = 0;
+
+const HAS_VALUE: u8 = 1;
+
+const HAS_KEY: u8 = 2;
+
+pub struct Writer<A: alloc.Allocator + Copy> {
+    out: string.String<A>;
+    stack: u8[64];
+    depth: usize;
+}
+
+fn zero_stack() -> u8[64] {
+    return [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+}
+
+extend<A: alloc.Allocator + Copy> Writer<A> {
+    pub static fn new_in(allocator: A) -> Writer<A> {
+        return Writer {
+            out: string.String.new_in(allocator),
+            stack: zero_stack(),
+            depth: 0,
+        };
+    }
+
+    pub fn as_str(&self) -> string_view {
+        return self.out.as_str();
+    }
+
+    pub fn into_string(self) -> string.String<A> {
+        let Writer { out, stack: ignored_stack, depth: ignored_depth } = self;
+        return out;
+    }
+
+    fn write_byte(&mut self, byte: u8) -> Result<void, serde.Error> {
+        if self.out.try_push_byte(byte).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        return Ok();
+    }
+
+    fn write_text(&mut self, text: string_view) -> Result<void, serde.Error> {
+        if self.out.try_push_str(text).is_err() {
+            return Err(serde.Error.OutOfMemory);
+        }
+        return Ok();
+    }
+
+    fn before_value(&mut self) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return Ok();
+        }
+        let top = self.depth - 1;
+        let state = self.stack[top];
+        if state == HAS_KEY {
+            self.stack[top] = HAS_VALUE;
+            return Ok();
+        }
+        if state == HAS_VALUE {
+            try self.write_byte(44);
+        }
+        self.stack[top] = HAS_VALUE;
+        return Ok();
+    }
+}
+
+extend<A: alloc.Allocator + Copy> Writer<A> : serde.Serializer {
+    pub fn write_null(&mut self) -> Result<void, serde.Error> {
+        try self.before_value();
+        return self.write_text("null");
+    }
+
+    pub fn write_bool(&mut self, value: bool) -> Result<void, serde.Error> {
+        try self.before_value();
+        if value {
+            return self.write_text("true");
+        }
+        return self.write_text("false");
+    }
+
+    pub fn write_i64(&mut self, value: i64) -> Result<void, serde.Error> {
+        try self.before_value();
+        return serde.push_i64(&mut self.out, value);
+    }
+
+    pub fn write_u64(&mut self, value: u64) -> Result<void, serde.Error> {
+        try self.before_value();
+        return serde.push_u64(&mut self.out, value);
+    }
+
+    pub fn write_string(&mut self, value: string_view) -> Result<void, serde.Error> {
+        try self.before_value();
+        return serde.push_escaped_string(&mut self.out, value, 34);
+    }
+
+    pub fn begin_seq(&mut self) -> Result<void, serde.Error> {
+        try self.before_value();
+        if self.depth >= MAX_DEPTH {
+            return Err(serde.Error.TooDeep);
+        }
+        try self.write_byte(91);
+        self.stack[self.depth] = FIRST;
+        self.depth += 1;
+        return Ok();
+    }
+
+    pub fn end_seq(&mut self) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return Err(serde.Error.Unsupported);
+        }
+        self.depth -= 1;
+        return self.write_byte(93);
+    }
+
+    pub fn begin_map(&mut self) -> Result<void, serde.Error> {
+        try self.before_value();
+        if self.depth >= MAX_DEPTH {
+            return Err(serde.Error.TooDeep);
+        }
+        try self.write_byte(123);
+        self.stack[self.depth] = FIRST;
+        self.depth += 1;
+        return Ok();
+    }
+
+    pub fn write_key(&mut self, name: string_view) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return Err(serde.Error.Unsupported);
+        }
+        let top = self.depth - 1;
+        let state = self.stack[top];
+        if state == HAS_KEY {
+            return Err(serde.Error.Unsupported);
+        }
+        if state == HAS_VALUE {
+            try self.write_byte(44);
+        }
+        self.stack[top] = HAS_KEY;
+        try serde.push_escaped_string(&mut self.out, name, 34);
+        return self.write_byte(58);
+    }
+
+    pub fn end_map(&mut self) -> Result<void, serde.Error> {
+        if self.depth == 0 {
+            return Err(serde.Error.Unsupported);
+        }
+        self.depth -= 1;
+        return self.write_byte(125);
+    }
+}
+
+pub fn stringify<T: serde.Serialize, A: alloc.Allocator + Copy>(
+    value: &T,
+    allocator: A,
+) -> Result<string.String<A>, serde.Error> {
+    var writer = Writer.new_in(allocator);
+    try value.serialize(&mut writer);
+    return Ok(writer.into_string());
+}

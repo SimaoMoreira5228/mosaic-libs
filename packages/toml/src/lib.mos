@@ -1,0 +1,99 @@
+module toml;
+
+import serde;
+import std.alloc.string;
+import std.alloc.vec;
+import std.core.alloc;
+import std.core.option;
+import std.core.result;
+import std.core.str;
+
+pub enum Value<A: alloc.Allocator + Copy> {
+    String(string.String<A>),
+    Int(i64),
+    Bool(bool),
+    Array(vec.Vec<Value<A>, A>),
+}
+
+pub struct Entry<A: alloc.Allocator + Copy> {
+    pub key: string.String<A>;
+    pub value: Value<A>;
+}
+
+pub struct Document<A: alloc.Allocator + Copy> {
+    pub entries: vec.Vec<Entry<A>, A>;
+}
+
+extend<A: alloc.Allocator + Copy> Value<A> {
+    pub fn as_str(&self) -> Option<string_view> {
+        return match self {
+            Value.String(text) => Some(text.as_str()),
+            _ => None,
+        };
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        return match self {
+            Value.Int(value) => Some(*value),
+            _ => None,
+        };
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        return match self {
+            Value.Bool(value) => Some(*value),
+            _ => None,
+        };
+    }
+
+    pub fn len(&self) -> usize {
+        return match self {
+            Value.Array(items) => items.len(),
+            _ => 0,
+        };
+    }
+
+    pub fn at(&self, index: usize) -> Option<&Value<A>> {
+        return match self {
+            Value.Array(items) => items.get(index),
+            _ => None,
+        };
+    }
+}
+
+extend<A: alloc.Allocator + Copy> Document<A> {
+    pub fn len(&self) -> usize {
+        return self.entries.len();
+    }
+
+    pub fn get(&self, key: string_view) -> Option<&Value<A>> {
+        var index: usize = 0;
+        while index < self.entries.len() {
+            let entry = self.entries.get(index).unwrap();
+            if entry.key.as_str() == key {
+                return Some(&entry.value);
+            }
+            index += 1;
+        }
+        return None;
+    }
+}
+
+extend<A: alloc.Allocator + Copy> Value<A> : serde.Serialize {
+    pub fn serialize<S: serde.Serializer>(&self, serializer: &mut S) -> Result<void, serde.Error> {
+        return match self {
+            Value.String(text) => serializer.write_string(text.as_str()),
+            Value.Int(value) => serializer.write_i64(*value),
+            Value.Bool(value) => serializer.write_bool(*value),
+            Value.Array(items) => {
+                try serializer.begin_seq();
+                var index: usize = 0;
+                while index < items.len() {
+                    try items.get(index).unwrap().serialize(serializer);
+                    index += 1;
+                }
+                return serializer.end_seq();
+            }
+        };
+    }
+}

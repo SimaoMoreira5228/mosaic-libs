@@ -1,0 +1,12 @@
+[package]
+name = "http"
+version = "0.1.0"
+sources = ["src"]
+
+[c.native]
+headers = ["http_socket.h"]
+sources = ["src/http_socket.c"]
+include_dirs = ["include"]
+standard = "c11"
+defines = ["_DEFAULT_SOURCE"]
+link_flags_windows = ["-lws2_32"]
