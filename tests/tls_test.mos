@@ -1,0 +1,8 @@
+module tests.tls_test;
+
+import std.testing;
+import tls;
+
+test "tls initializes" {
+    testing.expect_ok(tls.init());
+}
