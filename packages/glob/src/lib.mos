@@ -40,6 +40,10 @@ fn class_end(pattern: string_view, start: usize) -> Option<usize> {
         index += 1;
     }
     while index < pattern.len() {
+        if pattern[index] == 92 && index + 1 < pattern.len() {
+            index += 2;
+            continue;
+        }
         if pattern[index] == 93 {
             return Some(index);
         }
@@ -63,19 +67,30 @@ fn class_contains(pattern: string_view, start: usize, end: usize, byte: u8) -> b
         index += 1;
     }
     while index < end {
-        let low = pattern[index];
-        if index + 2 < end && pattern[index + 1] == 45 {
-            let high = pattern[index + 2];
+        var low = pattern[index];
+        if low == 92 && index + 1 < end {
+            low = pattern[index + 1];
+            index += 2;
+        } else {
+            index += 1;
+        }
+        if index < end && pattern[index] == 45 && index + 1 < end {
+            index += 1;
+            var high = pattern[index];
+            if high == 92 && index + 1 < end {
+                high = pattern[index + 1];
+                index += 2;
+            } else {
+                index += 1;
+            }
             if byte >= low && byte <= high {
                 found = true;
             }
-            index += 3;
             continue;
         }
         if byte == low {
             found = true;
         }
-        index += 1;
     }
     if negated {
         return !found;
@@ -92,19 +107,29 @@ pub fn match_segment(pattern: string_view, name: string_view) -> bool {
     while name_index < name.len() {
         if pattern_index < pattern.len() {
             let token = pattern[pattern_index];
-            if token == 42 {
+            if token == 92 {
+                if pattern_index + 1 < pattern.len() {
+                    if pattern[pattern_index + 1] == name[name_index] {
+                        pattern_index += 2;
+                        name_index += 1;
+                        continue;
+                    }
+                } else if name[name_index] == 92 {
+                    pattern_index += 1;
+                    name_index += 1;
+                    continue;
+                }
+            } else if token == 42 {
                 has_star = true;
                 star_pattern = pattern_index;
                 star_name = name_index;
                 pattern_index += 1;
                 continue;
-            }
-            if token == 63 {
+            } else if token == 63 {
                 pattern_index += 1;
                 name_index += 1;
                 continue;
-            }
-            if token == 91 {
+            } else if token == 91 {
                 let closing = match class_end(pattern, pattern_index) {
                     Some(value) => value,
                     None => 0,
@@ -189,12 +214,22 @@ pub fn matches(pattern: string_view, subject: string_view) -> bool {
     return match_segments(pattern, 0, subject, 0);
 }
 
+fn is_escaped_at(line: string_view, index: usize) -> bool {
+    var backslashes: usize = 0;
+    var cursor = index;
+    while cursor > 0 && line[cursor - 1] == 92 {
+        backslashes += 1;
+        cursor -= 1;
+    }
+    return backslashes % 2 == 1;
+}
+
 fn trim_line(line: string_view) -> usize {
     var end = line.len();
     if end > 0 && line[end - 1] == 13 {
         end -= 1;
     }
-    while end > 0 && line[end - 1] == 32 {
+    while end > 0 && line[end - 1] == 32 && !is_escaped_at(line, end - 1) {
         end -= 1;
     }
     return end;

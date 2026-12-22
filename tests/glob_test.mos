@@ -51,3 +51,34 @@ test "ignore rules follow basename, anchoring, directories and negation" {
     testing.expect(glob.rule_matches("\\#hash", "#hash", false) == glob.Decision.Ignore);
     testing.expect(glob.rule_matches("#hash", "#hash", false) == glob.Decision.None);
 }
+
+test "glob and ignore rules honor advanced escapes" {
+    testing.expect(glob.matches("\\*.txt", "*.txt"));
+    testing.expect(!glob.matches("\\*.txt", "notes.txt"));
+    testing.expect(glob.matches("file\\?.txt", "file?.txt"));
+    testing.expect(!glob.matches("file\\?.txt", "file1.txt"));
+    testing.expect(glob.matches("\\[literal\\]", "[literal]"));
+    testing.expect(glob.matches("back\\\\slash", "back\\slash"));
+    testing.expect(glob.matches("[a\\-c]x", "-x"));
+    testing.expect(glob.matches("[a\\-c]x", "ax"));
+    testing.expect(!glob.matches("[a\\-c]x", "bx"));
+    testing.expect(glob.matches("[\\]]x", "]x"));
+    testing.expect(!glob.matches("[\\]]x", "ax"));
+
+    testing.expect(glob.is_ignored("\\#notcomment\n", "#notcomment", false));
+    testing.expect(
+        glob.rule_matches("\\#notcomment", "#notcomment", false) == glob.Decision.Ignore,
+    );
+    testing.expect(glob.rule_matches("\\!literal", "!literal", false) == glob.Decision.Ignore);
+    testing.expect(glob.rule_matches("\\!literal", "literal", false) == glob.Decision.None);
+    testing.expect(glob.rule_matches("!\\!literal", "!literal", false) == glob.Decision.Allow);
+    testing.expect(glob.is_ignored("\\*.log\n", "*.log", false));
+    testing.expect(!glob.is_ignored("\\*.log\n", "app.log", false));
+    testing.expect(glob.is_ignored("space\\ \n", "space ", false));
+    testing.expect(!glob.is_ignored("space\\ \n", "space", false));
+    testing.expect(glob.is_ignored("trailing   \n", "trailing", false));
+    testing.expect(!glob.is_ignored("trailing   \n", "trailing ", false));
+    testing.expect(glob.is_ignored("space\\ \r\n", "space ", false));
+    testing.expect(glob.is_ignored("foo\\ bar\n", "foo bar", false));
+    testing.expect(glob.rule_matches("back\\\\", "back\\", false) == glob.Decision.Ignore);
+}
