@@ -34,3 +34,5 @@ jobs:
           echo "$HOME/mosaic/bin" >> "$GITHUB_PATH"
       - name: Test
         run: ./scripts/test.sh
+      - name: Cross-build HTTP/2
+        run: ./scripts/cross_http2.sh

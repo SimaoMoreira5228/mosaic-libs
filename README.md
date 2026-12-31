@@ -129,7 +129,10 @@ The compiler target is selected with `--target <triple>` and `--sysroot <dir>`.
 Libraries that wrap native dependencies need target headers and libraries in
 the sysroot; `sodium` and `http` cross-compile to Windows when the bundled
 MinGW sysroot contains libsodium (the HTTP adapter selects Winsock and its
-manifest adds `link_flags_windows = ["-lws2_32"]`).
+manifest adds `link_flags_windows = ["-lws2_32"]`). Release sysroots bundle
+static nghttp2 1.61.0 libraries and headers for `x86_64-linux-musl`,
+`x86_64-windows-gnu` and `x86_64-darwin.13.0`, so `http2` links and runs
+cross-target.
 
 Language-level target checks are available as compile-time intrinsics:
 `target_os()` (`linux`, `windows`, `darwin`, `freebsd`, `unknown`),

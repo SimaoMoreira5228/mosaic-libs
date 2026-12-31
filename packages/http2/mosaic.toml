@@ -9,4 +9,5 @@ headers = ["mosaic_h2.h"]
 sources = ["src/mosaic_h2.c", "src/mosaic_h2_message.c"]
 include_dirs = ["include"]
 standard = "c11"
+defines = ["NGHTTP2_STATICLIB"]
 link_flags = ["-lnghttp2"]
