@@ -38,40 +38,7 @@ pub fn object_digest(kind: string_view, body: byte_view) -> Result<sha1.Digest, 
     if !valid_kind(kind) {
         return Err(Error.InvalidObjectKind);
     }
-    var header: u8[32] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var header: u8[32] = [0u8; 32];
     var index: usize = 0;
     let kind_bytes = kind.as_bytes();
     var kind_index: usize = 0;
@@ -87,28 +54,7 @@ pub fn object_digest(kind: string_view, body: byte_view) -> Result<sha1.Digest, 
         header[index] = 48;
         index += 1;
     } else {
-        var digits: u8[20] = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
+        var digits: u8[20] = [0u8; 20];
         var count: usize = 0;
         while length > 0 {
             digits[count] = (length % 10) as u8 + 48;

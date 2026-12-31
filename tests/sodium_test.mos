@@ -8,72 +8,7 @@ import std.core.str;
 import std.testing;
 
 fn expect_hex(digest: sodium.Digest, expected: string_view) {
-    var encoded: u8[64] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var encoded: u8[64] = [0u8; 64];
     let sink = &mut encoded;
     var position: usize = 0;
     let bytes = digest.as_bytes();
@@ -110,66 +45,8 @@ test "sodium sha256 and hmac" {
 
 test "sodium secretbox and verify" {
     testing.expect_ok(sodium.init());
-    var nonce: u8[24] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
-    var key: u8[32] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var nonce: u8[24] = [0u8; 24];
+    var key: u8[32] = [0u8; 32];
     var index: usize = 0;
     while index < 24 {
         nonce[index] = index as u8;
@@ -181,40 +58,7 @@ test "sodium secretbox and verify" {
         index += 1;
     }
 
-    var ciphertext: u8[32] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var ciphertext: u8[32] = [0u8; 32];
     let cipher_sink = &mut ciphertext;
     let sealed = testing.expect_ok(
         sodium.secretbox_seal(
@@ -226,24 +70,7 @@ test "sodium secretbox and verify" {
     );
     testing.expect_eq(sealed, 21);
 
-    var plaintext: u8[16] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var plaintext: u8[16] = [0u8; 16];
     let plain_sink = &mut plaintext;
     let opened = testing.expect_ok(
         sodium.secretbox_open(

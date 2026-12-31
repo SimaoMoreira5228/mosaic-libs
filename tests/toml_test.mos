@@ -13,14 +13,7 @@ import toml.writer;
 const SAMPLE: string_view = "# config\nname = \"mosaic\"\nliteral = 'raw text'\nenabled = true\nport = 8080\nvalues = [1, 2, 3,]\n[server]\nhost = \"127.0.0.1\"\nnested.value = -7\n";
 
 test "toml parses document and writes it" {
-    var storage = [
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-    ];
+    var storage = [testing.ZERO_KILOBYTE; 6];
     var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 6144));
     {
         let allocator = tracking.share(&tracker);
@@ -45,10 +38,7 @@ test "toml parses document and writes it" {
 }
 
 test "toml rejects malformed input" {
-    var storage = [
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-    ];
+    var storage = [testing.ZERO_KILOBYTE; 2];
     var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
     let allocator = tracking.share(&tracker);
     testing.expect(parser.parse("missing_separator\n", allocator).is_err());

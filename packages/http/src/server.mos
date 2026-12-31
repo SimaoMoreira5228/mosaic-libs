@@ -363,32 +363,7 @@ extend ResponseWriter {
         if bytes.len() == 0 {
             return Ok(0);
         }
-        var header: u8[24] = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
+        var header: u8[24] = [0u8; 24];
         let header_length = {
             let sink = &mut header;
             match http.encode_chunk_header(bytes.len(), sink[:]) {

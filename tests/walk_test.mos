@@ -7,137 +7,6 @@ import std.global;
 import std.testing;
 import walk;
 
-const ZERO_128: u8[128] = [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-];
-
 const RULES: string_view = "*.tmp\n!keep.tmp\ngenerated/\n";
 
 fn same_text(left: string_view, right: string_view) -> bool {
@@ -181,7 +50,7 @@ fn create_marker(path: c_string_view) {
 }
 
 test "walk applies ignore rules and stops" {
-    var root_buffer = ZERO_128;
+    var root_buffer: u8[128] = [0u8; 128];
     var root_length: usize = 0;
     {
         let sink = &mut root_buffer;
@@ -194,7 +63,7 @@ test "walk applies ignore rules and stops" {
         string_view.from_parts(&root_buffer[0] as raw<u8>, root_length)
     };
 
-    var src_buffer = ZERO_128;
+    var src_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut src_buffer;
         join_path(root_buffer[:root_length], "src", sink[:]);
@@ -202,7 +71,7 @@ test "walk applies ignore rules and stops" {
     let src_path = unsafe {
         c_string_view.from_raw(&mut src_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var generated_buffer = ZERO_128;
+    var generated_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut generated_buffer;
         join_path(root_buffer[:root_length], "src/generated", sink[:]);
@@ -210,7 +79,7 @@ test "walk applies ignore rules and stops" {
     let generated_path = unsafe {
         c_string_view.from_raw(&mut generated_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var docs_buffer = ZERO_128;
+    var docs_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut docs_buffer;
         join_path(root_buffer[:root_length], "docs", sink[:]);
@@ -222,7 +91,7 @@ test "walk applies ignore rules and stops" {
     testing.expect_ok(fs.create_directory(generated_path));
     testing.expect_ok(fs.create_directory(docs_path));
 
-    var main_buffer = ZERO_128;
+    var main_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut main_buffer;
         join_path(root_buffer[:root_length], "src/main.mos", sink[:]);
@@ -230,7 +99,7 @@ test "walk applies ignore rules and stops" {
     let main_path = unsafe {
         c_string_view.from_raw(&mut main_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var temp_buffer = ZERO_128;
+    var temp_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut temp_buffer;
         join_path(root_buffer[:root_length], "src/temp.tmp", sink[:]);
@@ -238,7 +107,7 @@ test "walk applies ignore rules and stops" {
     let temp_path = unsafe {
         c_string_view.from_raw(&mut temp_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var keep_buffer = ZERO_128;
+    var keep_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut keep_buffer;
         join_path(root_buffer[:root_length], "src/keep.tmp", sink[:]);
@@ -246,7 +115,7 @@ test "walk applies ignore rules and stops" {
     let keep_path = unsafe {
         c_string_view.from_raw(&mut keep_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var out_buffer = ZERO_128;
+    var out_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut out_buffer;
         join_path(root_buffer[:root_length], "src/generated/out.mos", sink[:]);
@@ -254,7 +123,7 @@ test "walk applies ignore rules and stops" {
     let out_path = unsafe {
         c_string_view.from_raw(&mut out_buffer[0] as raw<u8> as raw<c_char>)
     };
-    var readme_buffer = ZERO_128;
+    var readme_buffer: u8[128] = [0u8; 128];
     {
         let sink = &mut readme_buffer;
         join_path(root_buffer[:root_length], "docs/readme.md", sink[:]);

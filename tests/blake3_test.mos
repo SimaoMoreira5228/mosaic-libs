@@ -11,72 +11,7 @@ import std.core.str;
 import std.testing;
 
 fn expect_hex(digest: blake3.Digest, expected: string_view) {
-    var encoded: u8[64] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var encoded: u8[64] = [0u8; 64];
     let sink = &mut encoded;
     let count = testing.expect_some(blake3.hex_encode(digest.as_bytes(), sink[:]));
     testing.expect_eq(count, 64);
@@ -99,16 +34,7 @@ test "blake3 abc vector" {
 }
 
 test "blake3 long input uses streamed library path" {
-    var storage = [
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-    ];
+    var storage = [testing.ZERO_KILOBYTE; 8];
     var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 8192));
     let allocator = tracking.share(&tracker);
     var data: vec.Vec<u8, tracking.Shared> = vec.Vec.new_in(allocator);

@@ -5,51 +5,8 @@ import std.core.result;
 import std.core.str;
 import std.testing;
 
-const ZERO_40: u8[40] = [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-];
-
 fn expect_hex(bytes: byte_view, expected: string_view) {
-    var buffer = ZERO_40;
+    var buffer: u8[40] = [0u8; 40];
     let sink = &mut buffer;
     let length = testing.expect_some(sha1.hex_encode(bytes, sink[:]));
     let other = expected.as_bytes();
@@ -104,47 +61,7 @@ test "sha1 streams incremental input" {
 }
 
 test "sha1 hex encoding reports space limits" {
-    var small: u8[39] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var small: u8[39] = [0u8; 39];
     let sink = &mut small;
     let digest = testing.expect_ok(sha1.hash("abc".as_bytes()));
     testing.expect(sha1.hex_encode(digest.as_bytes(), sink[:]).is_none());

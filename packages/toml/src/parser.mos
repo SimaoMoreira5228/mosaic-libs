@@ -157,7 +157,7 @@ fn push_scalar<A: alloc.Allocator + Copy>(
     if scalar > 1114111 || (scalar >= 55296 && scalar <= 57343) {
         return Err(serde.Error.InvalidUtf8(position));
     }
-    var encoded: u8[4] = [0, 0, 0, 0];
+    var encoded: u8[4] = [0u8; 4];
     var count: usize = 0;
     if scalar < 128 {
         encoded[0] = scalar as u8;

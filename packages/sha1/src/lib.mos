@@ -16,28 +16,7 @@ pub struct Digest : Copy, Eq {
 }
 
 fn zero_digest() -> u8[20] {
-    return [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    return [0u8; 20];
 }
 
 fn bytes_pointer(bytes: byte_view) -> raw<u8> {

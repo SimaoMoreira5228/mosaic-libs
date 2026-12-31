@@ -6,51 +6,8 @@ import std.core.result;
 import std.core.str;
 import std.testing;
 
-const ZERO_40: u8[40] = [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-];
-
 fn expect_hex(bytes: byte_view, expected: string_view) {
-    var buffer = ZERO_40;
+    var buffer: u8[40] = [0u8; 40];
     let sink = &mut buffer;
     let length = testing.expect_some(sha1.hex_encode(bytes, sink[:]));
     let other = expected.as_bytes();
@@ -78,7 +35,7 @@ test "git computes standard blob and tree object IDs" {
 }
 
 test "git encodes object IDs and rejects invalid kinds" {
-    var output = ZERO_40;
+    var output: u8[40] = [0u8; 40];
     let sink = &mut output;
     let length = testing.expect_ok(git.object_hex("blob", "hello\n".as_bytes(), sink[:]));
     let expected = "ce013625030ba8dba906f756967f9e9ca394464a".as_bytes();
@@ -90,7 +47,7 @@ test "git encodes object IDs and rejects invalid kinds" {
     }
 
     testing.expect(git.object_digest("invalid", "".as_bytes()).is_err());
-    var tiny: u8[4] = [0, 0, 0, 0];
+    var tiny: u8[4] = [0u8; 4];
     let tiny_sink = &mut tiny;
     testing.expect(git.object_hex("blob", "hello\n".as_bytes(), tiny_sink[:]).is_err());
 }

@@ -42,10 +42,7 @@ test "http parses response and encodes messages" {
     expect_bytes(parsed.response.body, "hi");
     expect_bytes(parsed.response.header("content-type").unwrap(), "text/plain");
 
-    var storage = [
-        testing.ZERO_KILOBYTE,
-        testing.ZERO_KILOBYTE,
-    ];
+    var storage = [testing.ZERO_KILOBYTE; 2];
     var tracker = tracking.Tracking.wrap(bump.new(&raw mut storage[0][0] as raw<u8>, 2048));
     let allocator = tracking.share(&tracker);
     let encoded = testing.expect_ok(

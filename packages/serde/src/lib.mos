@@ -108,28 +108,7 @@ pub fn push_u64<A: alloc.Allocator>(out: &mut string.String<A>, value: u64) -> R
         return push_byte(out, 48);
     }
 
-    var digits: u8[20] = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    var digits: u8[20] = [0u8; 20];
     var count: usize = 0;
     var rest = value;
     while rest > 0 {
